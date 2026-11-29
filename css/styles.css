@@ -87,6 +87,8 @@
 *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html, body { margin: 0; overscroll-behavior-y: none; }
+/* без случайного увеличения двойным тапом: из-за него на iPhone съезжают шапка и меню */
+html { touch-action: manipulation; }
 body {
   font-family: var(--font); font-size: 17px; line-height: 1.38; letter-spacing: -.01em;
   color: var(--label); background: var(--bg); min-height: 100vh;

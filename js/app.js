@@ -1798,16 +1798,30 @@
     window.scrollTo(window.scrollX, window.scrollY);
   }
   if (window.visualViewport) {
-    let kbOpen = false;
-    window.visualViewport.addEventListener('resize', () => {
-      const open = window.visualViewport.height < window.innerHeight * 0.8;
+    const vv = window.visualViewport;
+    let kbOpen = false, t = null;
+    // Экран «сдвинут», хотя клавиатуры нет и масштаб обычный — сразу возвращаем на место
+    const check = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        if (isField(document.activeElement) || vv.scale > 1.01) return;
+        if (vv.offsetTop > 1) { document.body.classList.remove('kb'); fixViewport(); }
+      }, 80);
+    };
+    vv.addEventListener('resize', () => {
+      const open = vv.height < window.innerHeight * 0.8;
       if (kbOpen && !open) {
         if (!isField(document.activeElement)) document.body.classList.remove('kb');
         fixViewport(); setTimeout(fixViewport, 120); setTimeout(fixViewport, 350);
       }
       kbOpen = open;
+      check();
     });
+    vv.addEventListener('scroll', check);
   }
+  // Возвращение в приложение (из другого приложения или после блокировки экрана)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(fixViewport, 60); });
+  window.addEventListener('pageshow', () => setTimeout(fixViewport, 60));
 
   document.addEventListener('keydown', (e) => {
     if (state.user || !/^[0-9]$|^Backspace$/.test(e.key)) return;
