@@ -277,13 +277,11 @@
     if (!RESTORABLE.includes(s.view)) return;
     if (s.view === 'ttk-view' && !load(KEY.ttk, []).some((t) => t.id === (s.params || {}).id)) return;
     state.view = s.view; state.params = s.params || {};
-    try {
-      const chain = [];
-      for (let v = { view: state.view, params: state.params }; v && v.view !== 'home'; v = parentOf(v.view, v.params)) chain.unshift(v);
-      history.replaceState({ bc: true, view: 'home', params: {}, depth: 0 }, '');
-      navDepth = 0;
-      for (const v of chain) history.pushState({ bc: true, view: v.view, params: v.params, depth: ++navDepth }, '');
-    } catch { /* история недоступна */ }
+    const chain = [];
+    for (let v = { view: state.view, params: state.params }; v && v.view !== 'home'; v = parentOf(v.view, v.params)) chain.unshift(v);
+    navStack = [{ view: 'home', params: {} }, ...chain];
+    navDepth = 0;
+    try { history.replaceState({ bc: true, view: state.view, params: state.params, depth: 0 }, ''); } catch { /* нет истории */ }
   }
   // Логический «родитель» экрана — куда ведёт «Назад», если истории нет
   function parentOf(view, p = {}) {
@@ -302,6 +300,7 @@
 
   function logout() {
     state.user = null; state.pin = ''; state.group = null; state.view = 'home'; state.params = {};
+    navStack = [{ view: 'home', params: {} }]; navDepth = 0;
     localStorage.removeItem(KEY.session);
     clearTimeout(idleTimer);
     render();
@@ -356,7 +355,8 @@
     if (!user) return;
     state.user = user; state.group = null;
     state.view = 'home'; state.params = {};
-    try { history.replaceState({ bc: true, view: 'home', params: {}, depth: 0 }, ''); navDepth = 0; } catch { /* нет истории */ }
+    navStack = [{ view: 'home', params: {} }]; navDepth = 0;
+    try { history.replaceState({ bc: true, view: 'home', params: {}, depth: 0 }, ''); } catch { /* нет истории */ }
     save(KEY.session, { id: user.id, at: Date.now() });
     resetIdle();
     render();
@@ -399,67 +399,72 @@
   const scrollMemory = {};
   let navDepth = 0;
 
-  // Переход на экран. Кнопка «Назад» телефона возвращает на предыдущий экран, а не закрывает приложение
+  // Путь по экранам приложение ведёт само (navStack): главная → вкладка → раздел → карта.
+  // «Назад» всегда возвращает ровно на один шаг по этому пути. История браузера только
+  // подстраховывает (кнопка «Назад» Android), но решения по ней не принимаются:
+  // Safari может пропускать её шаги, и раньше из-за этого выбрасывало на главную.
   const TABS = ['home', 'checklists', 'ttk', 'tips', 'safety', 'team'];
-  function go(view, params = {}, opts = {}) {
+  let navStack = [{ view: 'home', params: {} }];
+  // прокрутку списков при «Назад» восстанавливает само приложение, браузер не мешает
+  try { history.scrollRestoration = 'manual'; } catch { /* старый браузер */ }
+  const navTop = () => navStack[navStack.length - 1];
+  function histSync(push) {
+    try {
+      const st = { bc: true, view: state.view, params: state.params, depth: push ? navDepth + 1 : navDepth };
+      if (push) { history.pushState(st, ''); navDepth++; } else history.replaceState(st, '');
+    } catch { /* история недоступна */ }
+  }
+  function showScreen(view, params, dir, scrollTop) {
     scrollMemory[viewKeyOf(state.view, state.params)] = window.scrollY;
     const sameScreen = screenOf(view, params) === screenOf(state.view, state.params);
-    // Направление перехода: назад — слева, вкладка — мягкая смена, остальное — справа
-    state.navDir = opts.fromHistory ? 'back' : TABS.includes(view) && (TABS.includes(state.view) || opts.tab) ? 'tab' : 'forward';
+    state.navDir = dir;
     state.view = view; state.params = params; pendingRender = false;
+    // вкладка ТТК откроется там, где вы реально остановились (раздел или плитки)
+    if (view === 'ttk') state.lastTtk = { station: params.station, cat: params.q ? '' : params.cat };
     if (state.user) save(KEY.session, { id: state.user.id, at: Date.now(), view, params });
-    if (!opts.fromHistory) {
-      try {
-        // Фильтры и вкладки внутри экрана не копятся в истории «Назад»
-        if (sameScreen || opts.replace) history.replaceState({ bc: true, view, params, depth: navDepth }, '');
-        else { history.pushState({ bc: true, view, params, depth: navDepth + 1 }, ''); navDepth++; }
-      } catch { /* история недоступна */ }
-    }
     render();
-    if (!sameScreen) window.scrollTo(0, opts.fromHistory ? (scrollMemory[viewKeyOf(view, params)] || 0) : 0);
+    if (!sameScreen) window.scrollTo(0, scrollTop ? 0 : (scrollMemory[viewKeyOf(view, params)] || 0));
   }
 
-  // Вкладки внизу — как в приложениях iPhone: переключение вкладки не добавляет шаг в «Назад».
-  // В истории остаются только главная и путь внутри текущей вкладки, поэтому жест «назад»
-  // никогда не перекидывает на другую вкладку (например, из ТТК в чек-листы).
-  let pendingTab = null;
-  function goTab(view, params) {
-    if (navDepth > 1 || (view === 'home' && navDepth > 0)) {
-      // сначала сворачиваем историю до главной (или до первой вкладки), потом показываем нужную
-      pendingTab = { view, params };
-      try { history.go(-(view === 'home' ? navDepth : navDepth - 1)); return; } catch { pendingTab = null; }
-    }
-    if (view === 'home') { go('home', params, { tab: true }); return; }
-    showTab(view, params);
-  }
-  // Открыть вкладку на уровне 1 истории; если она открывается сразу внутри раздела
-  // (ТТК помнит последний раздел), под ним в истории лежит начало вкладки
-  function showTab(view, params) {
-    const par = parentOf(view, params);
-    if (par && par.view !== 'home') {
-      try {
-        if (navDepth >= 1) history.replaceState({ bc: true, view: par.view, params: par.params, depth: 1 }, '');
-        else history.pushState({ bc: true, view: par.view, params: par.params, depth: 1 }, '');
-        navDepth = 1;
-      } catch { /* нет истории */ }
-      go(view, params, { tab: true });
-      return;
-    }
-    go(view, params, { tab: true, replace: navDepth >= 1 });
+  // Переход вперёд (или замена текущего экрана, если это тот же экран с другим фильтром)
+  function go(view, params = {}, opts = {}) {
+    if (opts.tab) { goTab(view, params); return; }
+    const sameScreen = screenOf(view, params) === screenOf(state.view, state.params);
+    const cur = { view, params };
+    const replace = sameScreen || opts.replace;
+    if (replace) navStack[navStack.length - 1] = cur; else navStack.push(cur);
+    showScreen(view, params, TABS.includes(view) && TABS.includes(state.view) ? 'tab' : 'forward', !sameScreen);
+    histSync(!replace);
   }
 
+  // Вкладки внизу — как в приложениях iPhone: вкладка открывается с чистым путём
+  // (главная → вкладка; ТТК может сразу открыться в последнем разделе — тогда под ним плитки)
+  function goTab(view, params = {}) {
+    const before = navStack.length;
+    const par = view === 'home' ? null : parentOf(view, params);
+    navStack = view === 'home' ? [{ view: 'home', params }]
+      : par && par.view !== 'home' ? [{ view: 'home', params: {} }, par, { view, params }]
+      : [{ view: 'home', params: {} }, { view, params }];
+    showScreen(view, params, 'tab', true);
+    histSync(navStack.length > before && navDepth < navStack.length - 1);
+  }
+
+  // Один шаг назад по пути приложения
+  function stepBack() {
+    if (navStack.length <= 1) return false;
+    navStack.pop();
+    const t = navTop();
+    showScreen(t.view, t.params, 'back', false);
+    return true;
+  }
+  let backGuard = null;
   window.addEventListener('popstate', (e) => {
     if (!state.user) return;
-    const st = e.state && e.state.bc ? e.state : { view: 'home', params: {}, depth: 0 };
-    navDepth = st.depth || 0;
+    clearTimeout(backGuard); backGuard = null;
+    navDepth = e.state && e.state.bc ? e.state.depth || 0 : 0;
     document.querySelector('.modal')?.remove();
-    if (pendingTab) {
-      const t = pendingTab; pendingTab = null;
-      if (t.view === 'home') go('home', t.params, { tab: true, replace: true });
-      else showTab(t.view, t.params);
-      return;
-    }
-    go(st.view, st.params || {}, { fromHistory: true });
+    stepBack();
+    histSync(false);
   });
 
   // Свайп от левого края — «назад», как во всех приложениях iPhone. В Safari и Chrome этот жест
@@ -469,7 +474,7 @@
     let sw = null;
     document.addEventListener('touchstart', (e) => {
       const t = e.touches[0];
-      if (e.touches.length !== 1 || t.clientX > 24 || !state.user || navDepth < 1 || document.querySelector('.modal')) return;
+      if (e.touches.length !== 1 || t.clientX > 24 || !state.user || navStack.length < 2 || document.querySelector('.modal')) return;
       const strip = e.target.closest?.('.chips, .table-wrap');
       if (strip && strip.scrollLeft > 0) return; // это прокрутка ленты, а не «назад»
       const main = document.querySelector('#app > main');
@@ -501,7 +506,7 @@
       main.style.transition = `transform ${done ? 0.22 : 0.35}s cubic-bezier(.22,1,.36,1)`;
       main.style.transform = done ? `translate3d(${w}px,0,0)` : '';
       setTimeout(() => {
-        if (done) { if (navigator.vibrate) navigator.vibrate(8); history.back(); }
+        if (done) { if (navigator.vibrate) navigator.vibrate(8); goBack(); }
         else { main.style.transition = ''; main.style.willChange = ''; main.classList.remove('swiping'); }
       }, done ? 200 : 350);
     };
@@ -511,9 +516,19 @@
 
   // Кнопка «‹» в шапке: назад по истории, если есть куда, иначе на указанный экран
   function goBack(fallback) {
-    if (navDepth > 0) { history.back(); return; }
-    const par = parentOf(state.view, state.params);
-    if (par) go(par.view, par.params, { replace: true }); else go(fallback);
+    if (navStack.length <= 1) {
+      // путь потерян (например, экран открыт не по порядку) — к логическому «родителю»
+      const par = parentOf(state.view, state.params) || (fallback ? { view: fallback, params: {} } : null);
+      if (par) { navStack = [{ view: 'home', params: {} }, ...(par.view === 'home' ? [] : [par])]; showScreen(par.view, par.params, 'back', false); histSync(false); }
+      return;
+    }
+    if (navDepth > 0) {
+      // шаг истории браузера; если браузер его не выполнит — делаем шаг сами
+      try { history.back(); } catch { /* нет истории */ }
+      backGuard = setTimeout(() => { backGuard = null; stepBack(); histSync(false); }, 350);
+      return;
+    }
+    stepBack(); histSync(false);
   }
 
   /* ---------------- Чек-листы: данные ---------------- */
@@ -897,9 +912,38 @@
     return [nice(n, 2), unit];
   }
   // Поиск карты полуфабриката по названию ингредиента («ПФ Тесто для Пиццы» → его ТТК)
-  const ttkKey = (s) => String(s).toLowerCase().replace(/ё/g, 'е')
+  const ttkKey = (s) => String(s).replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/ё/g, 'е')
     .replace(/\(new\)|new/g, ' ').replace(/(^|[^a-zа-я0-9])(пф|нетто)(?=[^a-zа-я0-9]|$)/g, '$1 ')
     .replace(/[^a-zа-я0-9]/g, '');
+  // Куда идёт полуфабрикат: прямые «родители» и итоговые блюда меню (в том числе через другие ПФ)
+  function ttkUsage(all) {
+    const pfIdx = new Map(all.filter((x) => x.kind === 'pf').map((x) => [ttkKey(x.name), x.id]));
+    const parents = new Map(); // id ПФ → карты, в состав которых он входит
+    for (const t of all) for (const i of t.ingredients || []) {
+      if (!/^пф/i.test(String(i[0]))) continue;
+      const id = pfIdx.get(ttkKey(i[0]));
+      if (!id || id === t.id) continue;
+      if (!parents.has(id)) parents.set(id, new Set());
+      parents.get(id).add(t.id);
+    }
+    const byId = new Map(all.map((t) => [t.id, t]));
+    // Блюда, в которые ПФ попадает (via — через какой ПФ, если не напрямую)
+    const dishesOf = (id) => {
+      const out = new Map(), seen = new Set([id]);
+      const walk = (cur, via) => {
+        for (const pid of parents.get(cur) || []) {
+          if (seen.has(pid)) continue; seen.add(pid);
+          const p = byId.get(pid); if (!p) continue;
+          if (p.kind === 'dish') { if (!out.has(pid)) out.set(pid, via); }
+          else walk(pid, via || p);
+        }
+      };
+      walk(id, null);
+      return [...out].map(([did, via]) => ({ dish: byId.get(did), via }));
+    };
+    const pfParents = (id) => [...(parents.get(id) || [])].map((x) => byId.get(x)).filter((x) => x && x.kind === 'pf');
+    return { dishesOf, pfParents };
+  }
   // ПФ спешла хранятся в разделе «Новогодний спешл», но показываются отдельным разделом
   const SPECIAL_PF = 'ПФ новогоднего спешла';
   const ttkCat = (t) => (t.category === 'Новогодний спешл' && t.kind === 'pf' ? SPECIAL_PF
@@ -916,11 +960,13 @@
     if (all.some((t) => catOf(t) === 'Другое')) cats.push('Другое');
     const byStation = all.filter((t) => !st || t.station === st || !t.station);
     const look = (c) => CATEGORY_LOOK[c] || ['book', 'navy'];
+    const usage = cat === SPECIAL_PF ? ttkUsage(all) : null;
     const card = (t) => `
       <button class="card ttk-card" data-go="ttk-view" data-id="${t.id}">
         <span class="ttk-st tone-${look(catOf(t))[1]}${t.photo ? ' has-photo' : ''}">${ic(look(catOf(t))[0], 22)}${t.photo ? `<img class="ttk-thumb" src="${esc(t.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
         <span class="ttk-body">
           <b>${esc(t.name)}</b>
+          ${catOf(t) === SPECIAL_PF && usage ? (() => { const d = usage.dishesOf(t.id); return d.length ? `<small class="pf-for">Для: ${d.map((x) => esc(x.dish.name)).join(', ')}</small>` : ''; })() : ''}
           <small>${[t.kind === 'dish' || catOf(t) === SPECIAL_PF ? '' : 'Полуфабрикат', t.station ? stationById(t.station).short : '', t.yield || '', catOf(t) === SPECIAL_PF && t.storage ? 'хранение ' + t.storage.split(' · ')[0].replace(/\s*\(.*?\)/g, '').replace(' при +2…+4 °C', '').replace(' в морозилке', ' в заморозке') : ''].filter(Boolean).map(esc).join(' · ')}${t.note ? ' · <span class="warn-t">сверить</span>' : ''}</small>
         </span>
         <span class="chev">${ic('chevR', 18)}</span>
@@ -961,7 +1007,7 @@
         <button class="card storage-link" data-go="ttk-storage">${ic('clock', 20)}<span><b>Сроки хранения ПФ</b><small>Срок, температура и тара</small></span>${ic('chevR', 18)}</button>`;
     }
 
-    return `${header('ТТК')}
+    return `${cat ? header(cat, 'ttk') : header('ТТК')}
       <main class="page">
         <div class="search">
           <input type="search" id="ttk-search" placeholder="Блюдо или продукт" value="${esc(state.params.q || '')}" enterkeyhint="search" autocomplete="off"/>
@@ -1009,6 +1055,19 @@
           ${t.time ? `<span>Время: <b>${esc(t.time)}</b></span>` : ''}
         </div>
         ${t.note ? `<div class="alert">${ic('alert', 18)}<span>${esc(t.note)}</span></div>` : ''}
+
+        ${!isDish ? (() => {
+          const u = ttkUsage(allTtk), dishes = u.dishesOf(t.id), pfs = u.pfParents(t.id);
+          if (!dishes.length && !pfs.length) return '';
+          return `<h3>Идёт в блюда</h3>
+            <div class="ttk-list uses">${dishes.map(({ dish, via }) => `
+              <button class="card ttk-card" data-go="ttk-view" data-id="${dish.id}">
+                <span class="ttk-st tone-coral${dish.photo ? ' has-photo' : ''}">${ic('flame', 20)}${dish.photo ? `<img class="ttk-thumb" src="${esc(dish.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
+                <span class="ttk-body"><b>${esc(dish.name)}</b><small>${via ? 'через ' + esc(via.name) : 'напрямую'}${dish.station ? ' · ' + esc(stationById(dish.station).short) : ''}</small></span>
+                <span class="chev">${ic('chevR', 18)}</span>
+              </button>`).join('') || '<p class="empty">Блюда меню с этим ПФ не найдены</p>'}</div>
+            ${pfs.length ? `<p class="uses-pf">Входит в ПФ: ${pfs.map((x) => `<button class="ing-link" data-go="ttk-view" data-id="${x.id}">${esc(x.name)}${ic('chevR', 14)}</button>`).join(', ')}</p>` : ''}`;
+        })() : ''}
 
         <div class="scaler">
           <div class="scaler-row">
@@ -1708,6 +1767,7 @@
     if (e.target.id === 'ttk-search') {
       state.params.q = e.target.value;
       // запоминаем запрос в истории: «Назад» из карты вернёт к результатам поиска
+      navStack[navStack.length - 1] = { view: state.view, params: { ...state.params } };
       try { history.replaceState({ bc: true, view: state.view, params: { ...state.params }, depth: navDepth }, ''); } catch { /* нет истории */ }
       if (state.user) save(KEY.session, { id: state.user.id, at: Date.now(), view: state.view, params: { ...state.params } });
       render();
