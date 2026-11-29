@@ -415,6 +415,11 @@
     } catch { /* история недоступна */ }
   }
   function showScreen(view, params, dir, scrollTop) {
+    // уходим с экрана с открытой клавиатурой — сначала спокойно закрываем её
+    const a = document.activeElement;
+    if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && screenOf(view, params) !== screenOf(state.view, state.params)) {
+      a.blur(); document.body.classList.remove('kb');
+    }
     scrollMemory[viewKeyOf(state.view, state.params)] = window.scrollY;
     const sameScreen = screenOf(view, params) === screenOf(state.view, state.params);
     state.navDir = dir;
@@ -1780,10 +1785,29 @@
     setTimeout(() => {
       if (!isField(document.activeElement)) {
         document.body.classList.remove('kb');
+        fixViewport();
         if (pendingRender && !['ttk-edit', 'member', 'shift-edit'].includes(state.view)) { pendingRender = false; scheduleRender(); }
       }
     }, 50);
   });
+
+  // iPhone: если клавиатура закрылась внезапно (поле исчезло при переходе на другой экран),
+  // Safari оставляет экран сдвинутым — шапка уезжает вверх, нижнее меню висит посередине.
+  // Возвращаем экран на место, как только клавиатура закрылась.
+  function fixViewport() {
+    window.scrollTo(window.scrollX, window.scrollY);
+  }
+  if (window.visualViewport) {
+    let kbOpen = false;
+    window.visualViewport.addEventListener('resize', () => {
+      const open = window.visualViewport.height < window.innerHeight * 0.8;
+      if (kbOpen && !open) {
+        if (!isField(document.activeElement)) document.body.classList.remove('kb');
+        fixViewport(); setTimeout(fixViewport, 120); setTimeout(fixViewport, 350);
+      }
+      kbOpen = open;
+    });
+  }
 
   document.addEventListener('keydown', (e) => {
     if (state.user || !/^[0-9]$|^Backspace$/.test(e.key)) return;
