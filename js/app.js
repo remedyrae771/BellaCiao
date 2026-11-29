@@ -415,6 +415,11 @@
     } catch { /* история недоступна */ }
   }
   function showScreen(view, params, dir, scrollTop) {
+    // уходим с экрана с открытой клавиатурой — сначала спокойно закрываем её
+    const a = document.activeElement;
+    if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && screenOf(view, params) !== screenOf(state.view, state.params)) {
+      a.blur(); document.body.classList.remove('kb');
+    }
     scrollMemory[viewKeyOf(state.view, state.params)] = window.scrollY;
     const sameScreen = screenOf(view, params) === screenOf(state.view, state.params);
     state.navDir = dir;
@@ -1780,10 +1785,43 @@
     setTimeout(() => {
       if (!isField(document.activeElement)) {
         document.body.classList.remove('kb');
+        fixViewport();
         if (pendingRender && !['ttk-edit', 'member', 'shift-edit'].includes(state.view)) { pendingRender = false; scheduleRender(); }
       }
     }, 50);
   });
+
+  // iPhone: если клавиатура закрылась внезапно (поле исчезло при переходе на другой экран),
+  // Safari оставляет экран сдвинутым — шапка уезжает вверх, нижнее меню висит посередине.
+  // Возвращаем экран на место, как только клавиатура закрылась.
+  function fixViewport() {
+    window.scrollTo(window.scrollX, window.scrollY);
+  }
+  if (window.visualViewport) {
+    const vv = window.visualViewport;
+    let kbOpen = false, t = null;
+    // Экран «сдвинут», хотя клавиатуры нет и масштаб обычный — сразу возвращаем на место
+    const check = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        if (isField(document.activeElement) || vv.scale > 1.01) return;
+        if (vv.offsetTop > 1) { document.body.classList.remove('kb'); fixViewport(); }
+      }, 80);
+    };
+    vv.addEventListener('resize', () => {
+      const open = vv.height < window.innerHeight * 0.8;
+      if (kbOpen && !open) {
+        if (!isField(document.activeElement)) document.body.classList.remove('kb');
+        fixViewport(); setTimeout(fixViewport, 120); setTimeout(fixViewport, 350);
+      }
+      kbOpen = open;
+      check();
+    });
+    vv.addEventListener('scroll', check);
+  }
+  // Возвращение в приложение (из другого приложения или после блокировки экрана)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(fixViewport, 60); });
+  window.addEventListener('pageshow', () => setTimeout(fixViewport, 60));
 
   document.addEventListener('keydown', (e) => {
     if (state.user || !/^[0-9]$|^Backspace$/.test(e.key)) return;
