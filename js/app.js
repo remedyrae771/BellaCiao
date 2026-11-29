@@ -290,7 +290,7 @@
     if (view === 'ttk-view') {
       if (p.q) return { view: 'ttk', params: { q: p.q } };
       const t = load(KEY.ttk, []).find((x) => x.id === p.id);
-      return { view: 'ttk', params: t ? { cat: t.category } : {} };
+      return { view: 'ttk', params: t ? { cat: ttkCat(t) } : {} };
     }
     if (view === 'ttk-edit') return p.id ? { view: 'ttk-view', params: { id: p.id } } : { view: 'ttk', params: {} };
     if (view === 'ttk-storage') return { view: 'ttk', params: {} };
@@ -603,6 +603,7 @@
   const STATION_TONE = { cold: 'sky', pasta: 'amber', grill: 'coral', pass: 'navy', pizza: 'rose', pastry: 'plum', chef: 'violet' };
   const CATEGORY_LOOK = {
     'Новогодний спешл': ['gift', 'coral'],
+    'ПФ новогоднего спешла': ['gift', 'plum'],
     'Завтраки': ['coffee', 'amber'], 'Салаты': ['leaf', 'green'], 'Закуски и антипасти': ['bread', 'teal'],
     'Супы и бульоны': ['soup', 'sky'], 'Паста и равиоли': ['pasta', 'navy'], 'Пицца': ['pizza', 'rose'],
     'Горячие блюда': ['flame', 'coral'], 'Детское меню': ['sun', 'violet'], 'Десерты': ['cake', 'plum'],
@@ -899,6 +900,10 @@
   const ttkKey = (s) => String(s).toLowerCase().replace(/ё/g, 'е')
     .replace(/\(new\)|new/g, ' ').replace(/(^|[^a-zа-я0-9])(пф|нетто)(?=[^a-zа-я0-9]|$)/g, '$1 ')
     .replace(/[^a-zа-я0-9]/g, '');
+  // ПФ спешла хранятся в разделе «Новогодний спешл», но показываются отдельным разделом
+  const SPECIAL_PF = 'ПФ новогоднего спешла';
+  const ttkCat = (t) => (t.category === 'Новогодний спешл' && t.kind === 'pf' ? SPECIAL_PF
+    : TTK_CATEGORIES.includes(t.category) ? t.category : 'Другое');
   const ttkStationLabel = (t) => (t.station ? stationById(t.station).short : 'Все станции');
 
   function viewTtk() {
@@ -906,17 +911,17 @@
     const q = (state.params.q || '').trim().toLowerCase();
     const cat = state.params.cat || '';
     const st = ''; // фильтр по станциям убран: станция подписана у каждой карты
-    const catOf = (t) => (TTK_CATEGORIES.includes(t.category) ? t.category : 'Другое');
-    const cats = TTK_CATEGORIES.filter((c) => all.some((t) => t.category === c));
+    const catOf = ttkCat;
+    const cats = TTK_CATEGORIES.filter((c) => all.some((t) => catOf(t) === c));
     if (all.some((t) => catOf(t) === 'Другое')) cats.push('Другое');
     const byStation = all.filter((t) => !st || t.station === st || !t.station);
     const look = (c) => CATEGORY_LOOK[c] || ['book', 'navy'];
     const card = (t) => `
       <button class="card ttk-card" data-go="ttk-view" data-id="${t.id}">
-        <span class="ttk-st tone-${look(t.category)[1]}${t.photo ? ' has-photo' : ''}">${ic(look(t.category)[0], 22)}${t.photo ? `<img class="ttk-thumb" src="${esc(t.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
+        <span class="ttk-st tone-${look(catOf(t))[1]}${t.photo ? ' has-photo' : ''}">${ic(look(catOf(t))[0], 22)}${t.photo ? `<img class="ttk-thumb" src="${esc(t.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
         <span class="ttk-body">
           <b>${esc(t.name)}</b>
-          <small>${[t.kind === 'dish' ? '' : 'Полуфабрикат', t.station ? stationById(t.station).short : '', t.yield || ''].filter(Boolean).map(esc).join(' · ')}${t.note ? ' · <span class="warn-t">сверить</span>' : ''}</small>
+          <small>${[t.kind === 'dish' || catOf(t) === SPECIAL_PF ? '' : 'Полуфабрикат', t.station ? stationById(t.station).short : '', t.yield || '', catOf(t) === SPECIAL_PF && t.storage ? 'хранение ' + t.storage.split(' · ')[0].replace(/\s*\(.*?\)/g, '').replace(' при +2…+4 °C', '').replace(' в морозилке', ' в заморозке') : ''].filter(Boolean).map(esc).join(' · ')}${t.note ? ' · <span class="warn-t">сверить</span>' : ''}</small>
         </span>
         <span class="chev">${ic('chevR', 18)}</span>
       </button>`;
@@ -933,13 +938,15 @@
       body = groups.length ? groups.map(([c, l]) => `<h2 class="section-title">${esc(c)} · ${l.length}</h2><div class="ttk-list">${l.map(card).join('')}</div>`).join('')
         : `<p class="empty">Ничего не найдено по запросу «${esc(state.params.q)}»</p>`;
     } else if (cat) {
-      const l = byStation.filter((t) => catOf(t) === cat).sort((a, b) => (a.kind === b.kind ? byName(a, b) : a.kind === 'dish' ? -1 : 1));
+      // ПФ спешла — в порядке приготовления, как в карте кухни; остальные по алфавиту
+      const l = byStation.filter((t) => catOf(t) === cat).sort((a, b) => (cat === SPECIAL_PF ? a.id.localeCompare(b.id)
+        : a.kind === b.kind ? byName(a, b) : a.kind === 'dish' ? -1 : 1));
       body = `<h2 class="section-title">${esc(cat)} · ${l.length}</h2><div class="ttk-list">${l.map(card).join('') || '<p class="empty">Для этой станции карт нет</p>'}</div>`;
     } else {
       // Главный экран ТТК — плитки разделов
       const tile = (c) => {
         const n = byStation.filter((t) => catOf(t) === c).length;
-        const cover = all.find((t) => t.category === c && t.photo && t.id === 'ny05') || all.find((t) => t.category === c && t.photo);
+        const cover = all.find((t) => catOf(t) === c && t.photo && t.id === 'ny05') || all.find((t) => catOf(t) === c && t.photo);
         if (n && cover) return `<button class="card cat-tile cat-feature" data-go="ttk" data-cat="${esc(c)}" data-station="${st}">
           <img src="${esc(cover.photo)}" alt="" loading="lazy" decoding="async" onerror="this.parentNode.classList.add('no-photo'); this.remove()"/>
           <span class="cat-t"><b>${esc(c)}</b><small>${n} ${plural(n, ['карта', 'карты', 'карт'])}</small></span></button>`;
@@ -994,7 +1001,7 @@
     return `${header('ТТК', 'ttk')}
       <main class="page ttk-detail">
         ${t.photo ? `<figure class="ttk-photo"><img src="${esc(t.photo)}" alt="${esc(t.name)}" decoding="async" onerror="this.parentNode.remove()"/></figure>` : ''}
-        <div class="eyebrow">${esc([t.category, t.station ? stationById(t.station).short : 'Все станции']
+        <div class="eyebrow">${esc([ttkCat(t), t.station ? stationById(t.station).short : 'Все станции']
           .filter((x, i, a) => x && a.findIndex((y) => y.toLowerCase() === x.toLowerCase()) === i).join(' · '))}</div>
         <h2 class="dish">${esc(t.name)}</h2>
         <div class="meta-row">
