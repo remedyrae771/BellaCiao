@@ -735,3 +735,9 @@ body.title-in .is-root .brand-mini { opacity: 0; }
 .tip-next { display: inline-flex; align-items: center; gap: 2px; min-height: 36px; padding: 6px 12px 6px 14px; border-radius: 18px;
   background: rgba(255,255,255,.16); color: #fff; font-size: 15px; font-weight: 600; flex: none; transition: background-color .15s ease; }
 .tip-next:active { background: rgba(255,255,255,.28); transition: none; }
+
+/* ---------- Куда идёт ПФ ---------- */
+.pf-for { color: var(--tint) !important; font-weight: 500; }
+.ttk-detail .uses { margin-bottom: 4px; }
+.uses-pf { margin: 10px 2px 0; font-size: 15px; color: var(--label-2); line-height: 1.5; }
+.uses-pf .ing-link { font-size: 15px; }

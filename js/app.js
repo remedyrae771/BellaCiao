@@ -897,9 +897,38 @@
     return [nice(n, 2), unit];
   }
   // Поиск карты полуфабриката по названию ингредиента («ПФ Тесто для Пиццы» → его ТТК)
-  const ttkKey = (s) => String(s).toLowerCase().replace(/ё/g, 'е')
+  const ttkKey = (s) => String(s).replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/ё/g, 'е')
     .replace(/\(new\)|new/g, ' ').replace(/(^|[^a-zа-я0-9])(пф|нетто)(?=[^a-zа-я0-9]|$)/g, '$1 ')
     .replace(/[^a-zа-я0-9]/g, '');
+  // Куда идёт полуфабрикат: прямые «родители» и итоговые блюда меню (в том числе через другие ПФ)
+  function ttkUsage(all) {
+    const pfIdx = new Map(all.filter((x) => x.kind === 'pf').map((x) => [ttkKey(x.name), x.id]));
+    const parents = new Map(); // id ПФ → карты, в состав которых он входит
+    for (const t of all) for (const i of t.ingredients || []) {
+      if (!/^пф/i.test(String(i[0]))) continue;
+      const id = pfIdx.get(ttkKey(i[0]));
+      if (!id || id === t.id) continue;
+      if (!parents.has(id)) parents.set(id, new Set());
+      parents.get(id).add(t.id);
+    }
+    const byId = new Map(all.map((t) => [t.id, t]));
+    // Блюда, в которые ПФ попадает (via — через какой ПФ, если не напрямую)
+    const dishesOf = (id) => {
+      const out = new Map(), seen = new Set([id]);
+      const walk = (cur, via) => {
+        for (const pid of parents.get(cur) || []) {
+          if (seen.has(pid)) continue; seen.add(pid);
+          const p = byId.get(pid); if (!p) continue;
+          if (p.kind === 'dish') { if (!out.has(pid)) out.set(pid, via); }
+          else walk(pid, via || p);
+        }
+      };
+      walk(id, null);
+      return [...out].map(([did, via]) => ({ dish: byId.get(did), via }));
+    };
+    const pfParents = (id) => [...(parents.get(id) || [])].map((x) => byId.get(x)).filter((x) => x && x.kind === 'pf');
+    return { dishesOf, pfParents };
+  }
   // ПФ спешла хранятся в разделе «Новогодний спешл», но показываются отдельным разделом
   const SPECIAL_PF = 'ПФ новогоднего спешла';
   const ttkCat = (t) => (t.category === 'Новогодний спешл' && t.kind === 'pf' ? SPECIAL_PF
@@ -916,11 +945,13 @@
     if (all.some((t) => catOf(t) === 'Другое')) cats.push('Другое');
     const byStation = all.filter((t) => !st || t.station === st || !t.station);
     const look = (c) => CATEGORY_LOOK[c] || ['book', 'navy'];
+    const usage = cat === SPECIAL_PF ? ttkUsage(all) : null;
     const card = (t) => `
       <button class="card ttk-card" data-go="ttk-view" data-id="${t.id}">
         <span class="ttk-st tone-${look(catOf(t))[1]}${t.photo ? ' has-photo' : ''}">${ic(look(catOf(t))[0], 22)}${t.photo ? `<img class="ttk-thumb" src="${esc(t.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
         <span class="ttk-body">
           <b>${esc(t.name)}</b>
+          ${catOf(t) === SPECIAL_PF && usage ? (() => { const d = usage.dishesOf(t.id); return d.length ? `<small class="pf-for">Для: ${d.map((x) => esc(x.dish.name)).join(', ')}</small>` : ''; })() : ''}
           <small>${[t.kind === 'dish' || catOf(t) === SPECIAL_PF ? '' : 'Полуфабрикат', t.station ? stationById(t.station).short : '', t.yield || '', catOf(t) === SPECIAL_PF && t.storage ? 'хранение ' + t.storage.split(' · ')[0].replace(/\s*\(.*?\)/g, '').replace(' при +2…+4 °C', '').replace(' в морозилке', ' в заморозке') : ''].filter(Boolean).map(esc).join(' · ')}${t.note ? ' · <span class="warn-t">сверить</span>' : ''}</small>
         </span>
         <span class="chev">${ic('chevR', 18)}</span>
@@ -1009,6 +1040,19 @@
           ${t.time ? `<span>Время: <b>${esc(t.time)}</b></span>` : ''}
         </div>
         ${t.note ? `<div class="alert">${ic('alert', 18)}<span>${esc(t.note)}</span></div>` : ''}
+
+        ${!isDish ? (() => {
+          const u = ttkUsage(allTtk), dishes = u.dishesOf(t.id), pfs = u.pfParents(t.id);
+          if (!dishes.length && !pfs.length) return '';
+          return `<h3>Идёт в блюда</h3>
+            <div class="ttk-list uses">${dishes.map(({ dish, via }) => `
+              <button class="card ttk-card" data-go="ttk-view" data-id="${dish.id}">
+                <span class="ttk-st tone-coral${dish.photo ? ' has-photo' : ''}">${ic('flame', 20)}${dish.photo ? `<img class="ttk-thumb" src="${esc(dish.photo)}" alt="" loading="lazy" decoding="async" onerror="this.remove()"/>` : ''}</span>
+                <span class="ttk-body"><b>${esc(dish.name)}</b><small>${via ? 'через ' + esc(via.name) : 'напрямую'}${dish.station ? ' · ' + esc(stationById(dish.station).short) : ''}</small></span>
+                <span class="chev">${ic('chevR', 18)}</span>
+              </button>`).join('') || '<p class="empty">Блюда меню с этим ПФ не найдены</p>'}</div>
+            ${pfs.length ? `<p class="uses-pf">Входит в ПФ: ${pfs.map((x) => `<button class="ing-link" data-go="ttk-view" data-id="${x.id}">${esc(x.name)}${ic('chevR', 14)}</button>`).join(', ')}</p>` : ''}`;
+        })() : ''}
 
         <div class="scaler">
           <div class="scaler-row">
