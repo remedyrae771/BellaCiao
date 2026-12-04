@@ -1213,13 +1213,28 @@
           <select class="wo-kind" data-wo="${it.id}" data-f="kind" aria-label="Акт">${WO_KINDS.filter((k) => k.id !== 'unknown' || it.kind === 'unknown').map((k) => `<option value="${k.id}" ${k.id === it.kind ? 'selected' : ''}>${k.id === 'unknown' ? 'Выберите акт' : k.short}</option>`).join('')}</select>
           ${isNeed(it) && String(it.name || '').trim() && it.qty != null && it.kind !== 'unknown' ? `<button class="wo-ok" data-wo-ok="${it.id}">${ic('check', 16)} Верно</button>` : ''}
         </div>
-        ${it.by || it.src ? `<small class="wo-src">${it.photo ? '📷 ' : ''}${it.by ? esc(it.by) + (it.at ? ' · ' + fmtTime(it.at) : '') + ' · ' : ''}${it.photo ? 'фото с весами — посмотрите вес в группе' : `«${esc(it.src || '')}»`}</small>` : ''}
+        ${it.by || it.src ? `<small class="wo-src">${it.photo ? '📷 ' : ''}${it.by ? esc(it.by) + (it.at ? ' · ' + fmtTime(it.at) : '') + ' · ' : ''}${it.ai ? (it.photo ? 'вес с фото, распознал ИИ' : 'распознал ИИ') + (it.guess ? ' — проверьте' : '') : it.photo ? 'фото с весами — посмотрите вес в группе' : `«${esc(it.src || '')}»`}</small>` : ''}
       </li>`;
     const names = [...new Set(load(KEY.ttk, []).flatMap((t) => [t.name, ...t.ingredients.map((i) => String(i[0]))]))].sort().slice(0, 1500);
     const counts = Writeoff.KINDS.map((k) => [k, items.filter((i) => i.kind === k.id).length]).filter(([, n]) => n);
     const blankDate = state.woBlankDate && state.woBlankDate.day === date ? state.woBlankDate.value : date;
-    const shotsBtn = (big) => `<label class="btn ${big ? 'wide' : ''} wo-shots">${ic('download', 18)} ${big ? 'Выбрать скриншоты' : 'Скриншоты'}
+    const ai = !!Writeoff.aiKey();
+    const shotsBtn = (big) => `<label class="btn ${big ? 'wide' : ''} wo-shots">${ic('download', 18)} ${ai ? (big ? 'Фото и скриншоты · ИИ' : 'Фото · ИИ') : (big ? 'Выбрать скриншоты' : 'Скриншоты')}
       <input type="file" accept="image/*" multiple data-wo-shots data-date="${date}" hidden/></label>`;
+    const aiPanel = `
+      <div class="wo-ai">
+        ${ai && !state.woAi ? `<button type="button" class="wo-ai-link" data-wo-ai>✨ ИИ для фото подключён · настроить</button>`
+          : !state.woAi ? `<button type="button" class="wo-ai-link" data-wo-ai>✨ Подключить ИИ: вес с фото весов и продукт</button>` : `
+          <div class="wo-ai-box">
+            <b>ИИ-распознавание фото</b>
+            <p class="muted">ИИ читает вес на табло весов и понимает, что лежит на весах, а скриншоты чата разбирает точнее. Нужен ключ Anthropic API (console.anthropic.com → API keys). Ключ хранится только на этом телефоне. Примерно 5–10 ₸ за одно фото или скриншот.</p>
+            <input type="password" id="wo-ai-key" placeholder="${ai ? 'Ключ сохранён — введите новый, чтобы заменить' : 'sk-ant-…'}" autocomplete="off" aria-label="Ключ Anthropic API"/>
+            <div class="wo-actions two">
+              <button type="button" class="btn" data-wo-ai-save>Сохранить</button>
+              ${ai ? `<button type="button" class="btn btn-ghost danger" data-wo-ai-off>Отключить</button>` : `<button type="button" class="btn btn-ghost" data-wo-ai>Отмена</button>`}
+            </div>
+          </div>`}
+      </div>`;
     return `${header('Списание', 'home')}
       <main class="page wo-page${items.length ? ' has-bar' : ''}">
         <div class="wo-top">
@@ -1235,6 +1250,7 @@
             </div>` : `
             <b>Списание из WhatsApp</b>
             <p class="muted">Сделайте скриншоты группы за смену и выберите их — приложение прочитает сообщения и разложит по актам. Повторы на соседних снимках не задвоятся.</p>
+            ${ai ? '<p class="muted wo-hint">ИИ подключён: можно выбирать и скриншоты группы, и отдельные фото с весами — вес и продукт впишутся сами.</p>' : ''}
             ${shotsBtn(true)}
             <div class="wo-actions two">
               <button type="button" class="btn btn-ghost" data-wo-text>${ic('edit', 16)} Вставить текст</button>
@@ -1245,6 +1261,7 @@
             <textarea name="text" rows="5" placeholder="Вставьте скопированные сообщения:&#10;Завтрак&#10;Яйцо 20шт" aria-label="Сообщения из WhatsApp"></textarea>
             <button class="btn wide">${ic('check', 18)} Разобрать текст</button>
           </div>
+          ${aiPanel}
         </form>
         ${counts.length ? `<div class="wo-counts">${counts.map(([k, n]) => `<span>${k.short} <b>${n}</b></span>`).join('')}</div>` : ''}
         ${need ? `<div class="alert">${ic('alert', 18)}<span>Проверьте <b>${need}</b> ${plural(need, ['строку', 'строки', 'строк'])} жёлтым: впишите вес с фото, выберите акт или подтвердите кнопкой «Верно».</span></div>` : ''}
@@ -1308,8 +1325,9 @@
     };
     show(0, 'Готовим распознавание…');
     try {
-      const texts = await Writeoff.ocrImages(files, show);
-      const parsed = texts.flatMap((t) => Writeoff.parseOcr(t, date));
+      const parsed = Writeoff.aiKey()
+        ? await Writeoff.aiRecognize(files, date, show)
+        : (await Writeoff.ocrImages(files, show)).flatMap((t) => Writeoff.parseOcr(t, date));
       if (box) box.hidden = true;
       if (!parsed.length) { toast('На скриншотах не нашли списаний'); return; }
       woAdd(date, parsed, true);
@@ -1847,6 +1865,17 @@
       woSave(state.params.date || workDay(), (day) => { if (day[d.woOk]) day[d.woOk] = { ...day[d.woOk], check: false, guess: false }; });
       if (navigator.vibrate) navigator.vibrate(8);
       render(); return;
+    }
+    if (el.hasAttribute('data-wo-ai')) { state.woAi = !state.woAi; render(); if (state.woAi) setTimeout(() => document.getElementById('wo-ai-key')?.focus(), 60); return; }
+    if (el.hasAttribute('data-wo-ai-save')) {
+      const v = (document.getElementById('wo-ai-key')?.value || '').trim();
+      if (!v) { toast('Вставьте ключ'); return; }
+      if (!/^sk-ant-/.test(v)) { toast('Ключ должен начинаться с sk-ant-'); return; }
+      Writeoff.setAiKey(v); state.woAi = false; toast('ИИ подключён на этом телефоне'); render(); return;
+    }
+    if (el.hasAttribute('data-wo-ai-off')) {
+      if (!(await ask('Отключить ИИ на этом телефоне? Ключ будет удалён с устройства.', 'Отключить', true))) return;
+      Writeoff.setAiKey(''); state.woAi = false; toast('ИИ отключён'); render(); return;
     }
     if (el.hasAttribute('data-wo-text')) {
       state.woText = !state.woText; render();

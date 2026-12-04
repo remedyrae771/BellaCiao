@@ -816,3 +816,10 @@ body.title-in .is-root .brand-mini { opacity: 0; }
 .wo-bar .wo-bdate input { box-shadow: none; background: var(--fill-2); padding: 7px 10px; width: 100%; }
 .wo-bar .wo-xlsx { flex: none; min-height: 48px; padding: 0 22px; font-size: 17px; margin: 0; }
 body.kb .wo-bar { display: none; }
+.wo-ai { margin-top: 4px; }
+.wo-ai-link { width: 100%; text-align: left; padding: 8px 2px; color: var(--tint); font-size: 15px; font-weight: 500; }
+.wo-ai-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--fill-2); }
+.wo-ai-box .muted { margin: 0; font-size: 14px; }
+.wo-ai-box input { padding: 10px 12px; border: 0; border-radius: 10px; background: var(--bg-2); color: var(--label); font: inherit; font-size: 16px; }
+/* на экране списания уведомление поднимается над панелью с кнопкой Excel */
+body:has(.wo-bar) .toast { bottom: calc(var(--tab-h) + env(safe-area-inset-bottom, 0px) + 92px); }
