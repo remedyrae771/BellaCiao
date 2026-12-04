@@ -295,9 +295,14 @@ const Writeoff = (() => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await res.arrayBuffer());
     const [y, m, d] = dateStr.split('-').map(Number);
-    const date = new Date(Date.UTC(y, m - 1, d));
-    wb.getWorksheet('Порча и Перемещение').getCell('B1').value = date;
-    wb.getWorksheet('Питание персонала').getCell('A1').value = date;
+    // дата текстом «04.12.2026»: числовой формат даты просмотрщик iPhone показывает иначе («338.12.2026»)
+    const dateText = `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+    for (const [sheet, cell] of [['Порча и Перемещение', 'B1'], ['Питание персонала', 'A1']]) {
+      const c = wb.getWorksheet(sheet).getCell(cell);
+      c.value = dateText; c.numFmt = '@';
+      // как дата-число в бланке: на первом листе справа, на листе стаффа — по центру (ячейка объединена)
+      c.alignment = { ...(c.alignment || {}), horizontal: sheet === 'Питание персонала' ? 'center' : 'right' };
+    }
     const dateWords = ` «${String(d).padStart(2, '0')}» _______  ${MONTHS[m - 1]}             ${y}г`;
     wb.getWorksheet('Акт списания Проработка').getCell('A1').value = dateWords;
     wb.getWorksheet('Акт списания Маркетинг').getCell('A1').value = dateWords;

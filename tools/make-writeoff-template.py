@@ -27,7 +27,7 @@ for sh in doc.sheets:
             if isinstance(v, datetime.datetime) and not (r == 0 or (sh.name.startswith('Порча') and r == 0)):
                 v = cell.formatted_value  # «брутто» было записано как дата 03.05 — это 3.5
             x.value = v if v != ' ' else None
-            if isinstance(v, datetime.datetime): x.number_format = 'DD.MM.YYYY'
+            if isinstance(v, datetime.datetime): x.number_format = 'dd.mm.yyyy'
             st = cell.style
             if st:
                 x.font = Font(name=FONT_MAP.get(st.font_name, st.font_name), size=st.font_size, bold=st.bold, italic=st.italic, underline='single' if st.underline else None)
