@@ -149,6 +149,108 @@ const Writeoff = (() => {
     return out;
   }
 
+  /* ---------- Скриншоты чата: текст после распознавания (OCR) → записи ----------
+     Распознавание путает похожие буквы: «400r» вместо «400г», «1n» вместо «1л»,
+     «2Ошт» вместо «20шт»; время сообщения приклеивается к последней строке.
+     Шапка чата, строка ввода и «мусор» от фотографий отбрасываются;
+     сообщение, в котором есть только фото, становится пустой строкой для веса. */
+  const NB = '(?![a-zа-яё])'; // граница слова и для русских букв (\b в JS — только для латиницы)
+  const R = (src) => new RegExp(src.replace(/\\b/g, NB), 'gi');
+  function fixOcr(line) {
+    return line
+      .replace(R(String.raw`(\d)\s*[kк][rг]\b`), '$1кг').replace(R(String.raw`(\d)\s*kg\b`), '$1кг')
+      .replace(R(String.raw`(\d)\s*[rг][pр]\b`), '$1гр').replace(R(String.raw`(\d)\s*r\b`), '$1г')
+      .replace(R(String.raw`(\d)\s*[мm][nл]\b`), '$1мл').replace(R(String.raw`(\d)\s*n\b`), '$1л')
+      .replace(R(String.raw`(\d)\s*[шw][tт]\b`), '$1шт')
+      .replace(/(\d)[ОOоo](?=\d|\s*(шт|кг|гр?|мл|л)(?![a-zа-яё])|\s*$)/gi, '$10').replace(/(\d)[ОOоo](?=\d)/gi, '$10')
+      .replace(/(^|\s)[ОOоo]([.,]\d)/g, '$10$2')
+      .replace(/(\d)[lI|](?=\d)/g, '$11')
+      .replace(/(^|\s)Ha(?=\s)/g, '$1на');
+  }
+  // Строка-мусор (обрывки распознанной фотографии): нет ни русского слова от 4 букв, ни количества с единицей
+  const isGarbage = (l) => {
+    const t = l.replace(/\s+/g, '');
+    if (!t) return true;
+    const good = (t.match(/[a-zа-яё0-9.,%]/gi) || []).length;
+    if (good / t.length < 0.75) return true;
+    const ru = l.split(/\s+/).some((w) => /^[а-яё]{4,}$/i.test(w.replace(/[.,:;!?()«»"]/g, '')));
+    const qty = /\d+([.,]\d+)?\s*(кг|гр?|мл|л|шт|порц)(?![a-zа-яё])/i.test(l);
+    return !ru && !qty;
+  };
+  function parseOcr(text, baseDate) {
+    const base = baseDate ? new Date(baseDate + 'T00:00:00') : new Date(); base.setHours(0, 0, 0, 0);
+    let day = base.getTime();
+    const out = [], ctxBy = {};
+    let msg = null, seenSender = false;
+    const flush = (time) => {
+      if (!msg) return;
+      if (time) { const [h, mi] = time.split(':').map(Number); msg.at = day + (h * 60 + mi) * 60000; }
+      const c = ctxBy[msg.by] || (ctxBy[msg.by] = {});
+      if (c.at && msg.at && msg.at - c.at > 10 * 60000) c.kind = null;
+      if (msg.at) c.at = msg.at;
+      const items = msg.lines.length ? parseMessage({ by: msg.by, at: msg.at, text: msg.lines.join('\n') }, c) : [];
+      if (items.length) out.push(...items);
+      // обрезанное сверху фото (снимок экрана начался посреди сообщения) — оно уже было на прошлом скриншоте
+      else if (msg.junk >= 2 && (msg.by || seenSender)) out.push({ kind: c.kind || 'spoil', name: '', qty: null, unit: 'кг', by: msg.by, at: msg.at, msg: `${msg.by}|${msg.at}`, src: 'Фото без текста', photo: true, check: true });
+      msg = null;
+    };
+    const start = (by) => { if (by) seenSender = true; msg = { by: by || (msg && msg.by) || '', at: 0, lines: [], junk: 0 }; };
+    const lines = String(text || '').split('\n').map((l) => l.trim());
+    lines.forEach((raw, idx) => {
+      if (!raw) return;
+      // шапка экрана: часы, название чата, участники
+      if (idx < 4 && (/^\d{1,2}:\d{2}\b/.test(raw) || /списан|~\w+,|\.\.\.|…/i.test(raw) || /^[‹<]/.test(raw))) return;
+      if (/^(сегодня|вчера|buepa|bчepa|ceгoдня)$/i.test(raw.replace(/[^a-zа-яё]/gi, ''))) {
+        flush(); const d = new Date(base); if (/вчера|buepa|bчepa/i.test(raw)) d.setDate(d.getDate() - 1); day = d.getTime(); return;
+      }
+      // автор: «~ Имя +7 777 …» или «Имя Фамилия» (оба слова с большой буквы)
+      const phone = raw.match(/^[~\-–—\s]*([^+]{2,40}?)\s*[@😍]*\s*\+7[\s\d()-]{9,}/);
+      const two = !/\d/.test(raw) && /^[~\-–—]?\s*[A-ZА-ЯЁ][a-zа-яё]+(\s[A-ZА-ЯЁ][a-zа-яё]+)?$/.test(raw) && !detect(raw) && raw.split(/\s+/).length <= 3 && /^[~\-–—]|\s/.test(raw);
+      if (phone || (/^[~\-–—]\s*\S/.test(raw) && !/\d/.test(raw)) || two) {
+        flush(); start((phone ? phone[1] : raw).replace(/^[~\-–—\s]+/, '').replace(/[@😍]+$/, '').trim()); return;
+      }
+      if (/^вы$/i.test(raw)) return; // цитата своего сообщения в ответе
+      let line = fixOcr(raw);
+      const t = line.match(/\s*(\d{1,2}:\d{2})\s*[✓✔vV/]*\s*$/);
+      if (t) line = line.slice(0, t.index).trim();
+      if (!msg) start('');
+      if (line) {
+        line = line.replace(/^[^a-zа-яё0-9@]{1,3}\s+(?=[a-zа-яё0-9])/i, '').replace(/^[a-zа-яё]\s+(?=[А-ЯЁA-Z])/, ''); // «р Чиабатта» — мусор в начале строки
+        if (isGarbage(line)) msg.junk++;
+        else msg.lines.push(line);
+      }
+      if (t) flush(t[1]);
+    });
+    flush();
+    return out;
+  }
+
+  /* ---------- Распознавание скриншотов прямо на телефоне (Tesseract, без платных сервисов) ---------- */
+  const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  let tessP = null, workerP = null;
+  const loadTess = () => tessP || (tessP = new Promise((ok, fail) => {
+    if (window.Tesseract) return ok(window.Tesseract);
+    const s = document.createElement('script'); s.src = TESS;
+    s.onload = () => ok(window.Tesseract); s.onerror = () => { tessP = null; fail(new Error('Нет связи: не загрузилось распознавание')); };
+    document.head.appendChild(s);
+  }));
+  // onProgress(доля 0..1, подпись)
+  async function ocrImages(files, onProgress = () => {}) {
+    const T = await loadTess();
+    let label = 'Готовим распознавание…', idx = 0;
+    if (!workerP) workerP = T.createWorker('rus+eng', 1, { logger: (m) => { if (m && typeof m.progress === 'number') onProgress(m.status === 'recognizing text' ? (idx + m.progress) / files.length : 0, m.status === 'recognizing text' ? label : 'Загружаем распознавание (один раз)…'); } });
+    const worker = await workerP;
+    const texts = [];
+    for (idx = 0; idx < files.length; idx++) {
+      label = files.length > 1 ? `Читаем скриншот ${idx + 1} из ${files.length}…` : 'Читаем скриншот…';
+      onProgress(idx / files.length, label);
+      const { data } = await worker.recognize(files[idx]);
+      texts.push(data.text || '');
+    }
+    onProgress(1, 'Готово');
+    return texts;
+  }
+
   /* ---------- Бланк Excel: заполняем шаблон кухни ---------- */
   const EXCELJS = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
   const TEMPLATE = 'templates/spisanie.xlsx';
@@ -220,6 +322,6 @@ const Writeoff = (() => {
     return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   }
 
-  return { KINDS, UNITS, parse, splitMessages, qtyOf, detect, merge, buildXlsx, loadLib, LAYOUT };
+  return { KINDS, UNITS, parse, parseOcr, fixOcr, ocrImages, splitMessages, qtyOf, detect, merge, buildXlsx, loadLib, LAYOUT };
 })();
 if (typeof module !== 'undefined') module.exports = Writeoff;

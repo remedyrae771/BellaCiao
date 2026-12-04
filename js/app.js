@@ -1216,10 +1216,15 @@
       <main class="page">
         <div class="date-row"><label>Смена <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label></div>
         <form class="card wo-paste" data-form="wo-parse" data-date="${date}">
-          <b>Вставить из WhatsApp</b>
-          <p class="muted">В группе выделите сообщения за смену, нажмите «Скопировать» и вставьте сюда. Приложение само разложит их по актам. Фото с весами без текста станут пустыми строками — впишите продукт и вес.</p>
-          <textarea name="text" rows="5" placeholder="Завтрак&#10;Яйцо 20шт&#10;Перец болг 400г" aria-label="Сообщения из WhatsApp"></textarea>
-          <button class="btn wide">${ic('check', 18)} Разобрать</button>
+          <b>Списание из WhatsApp</b>
+          <p class="muted">Сделайте скриншоты группы за смену и выберите их — приложение прочитает сообщения и разложит по актам. Повторы на соседних снимках не задвоятся. Фото с весами станут пустыми строками — впишите продукт и вес.</p>
+          <label class="btn wide wo-shots">${ic('download', 18)} Выбрать скриншоты
+            <input type="file" accept="image/*" multiple data-wo-shots data-date="${date}" hidden/></label>
+          <div class="wo-progress" hidden><span></span><small></small></div>
+          <details class="wo-text"><summary>Или вставить скопированный текст</summary>
+            <textarea name="text" rows="5" placeholder="Завтрак&#10;Яйцо 20шт&#10;Перец болг 400г" aria-label="Сообщения из WhatsApp"></textarea>
+            <button class="btn btn-ghost wide">${ic('check', 18)} Разобрать текст</button>
+          </details>
         </form>
         ${need ? `<div class="alert">${ic('alert', 18)}<span>Проверьте <b>${need}</b> ${plural(need, ['строку', 'строки', 'строк'])}, подсвеченные жёлтым: фото без веса, не выбран акт или единица угадана (например, «3800» — это 3,8 кг).</span></div>` : ''}
         ${items.length ? WO_KINDS.map((k) => {
@@ -1249,6 +1254,46 @@
     const cutoff = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
     for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
     save(KEY.writeoffs, all);
+  }
+  // Добавить разобранные записи в смену без повторов.
+  // Повтор — та же строка того же автора (из текста: тот же момент; со скриншотов: тот же продукт и вес)
+  function woAdd(date, parsed, fromShots) {
+    const norm = (x) => String(x || '').trim().toLowerCase().replace(/ё/g, 'е');
+    const keyOf = (p) => (fromShots ? [p.by, norm(p.name), p.qty, p.unit, p.photo ? p.at : ''] : [p.by, p.at, p.src]).join('|');
+    const have = new Set(woItems(date).map(keyOf));
+    let added = 0, dup = 0, check = 0;
+    woSave(date, (day) => {
+      for (const p of parsed) {
+        const k = keyOf(p);
+        if ((p.at || fromShots) && have.has(k)) { dup++; continue; }
+        if (fromShots) have.add(k); // соседние скриншоты перекрываются; в тексте каждое сообщение одно
+        day[uid()] = { ...p, made: Date.now(), addedBy: state.user.name, ...(fromShots ? { ocr: true } : {}) };
+        added++; if (p.check || p.kind === 'unknown') check++;
+      }
+    });
+    toast(`Добавлено: ${added}${check ? ` · проверить: ${check}` : ''}${dup ? ` · повторы пропущены: ${dup}` : ''}`);
+    render();
+  }
+  async function woShots(input) {
+    const files = [...(input.files || [])];
+    if (!files.length) return;
+    const date = input.dataset.date;
+    const box = document.querySelector('.wo-progress');
+    const show = (p, label) => {
+      const b = document.querySelector('.wo-progress'); if (!b) return;
+      b.hidden = false; b.querySelector('span').style.width = Math.round(p * 100) + '%'; b.querySelector('small').textContent = label;
+    };
+    show(0, 'Готовим распознавание…');
+    try {
+      const texts = await Writeoff.ocrImages(files, show);
+      const parsed = texts.flatMap((t) => Writeoff.parseOcr(t, date));
+      if (box) box.hidden = true;
+      if (!parsed.length) { toast('На скриншотах не нашли списаний'); return; }
+      woAdd(date, parsed, true);
+    } catch (e) {
+      const b = document.querySelector('.wo-progress'); if (b) b.hidden = true;
+      toast(e && e.message ? e.message : 'Не удалось прочитать скриншоты');
+    } finally { input.value = ''; }
   }
   async function woExport(date) {
     const items = woItems(date);
@@ -1873,6 +1918,7 @@
     }
     if (t.id === 'report-date') go('team', { tab: 'report', date: t.value });
     if (t.id === 'wo-date' && t.value) go('writeoff', { date: t.value });
+    if (t.hasAttribute && t.hasAttribute('data-wo-shots')) { woShots(t); return; }
     if (t.dataset.wo && t.dataset.f) {
       const date = state.params.date || workDay(), f = t.dataset.f;
       woSave(date, (day) => {
@@ -1958,21 +2004,11 @@
     const type = f.dataset.form;
 
     if (type === 'wo-parse') {
-      const date = f.dataset.date;
       const parsed = Writeoff.parse(fd.text || '');
       if (!parsed.length) { toast('Не нашли списаний в тексте'); return; }
-      const have = new Set(woItems(date).map((i) => [i.by, i.at, i.src].join('|')));
-      let added = 0, dup = 0, check = 0;
-      woSave(date, (day) => {
-        for (const p of parsed) {
-          if (p.at && have.has([p.by, p.at, p.src].join('|'))) { dup++; continue; }
-          day[uid()] = { ...p, made: Date.now(), addedBy: state.user.name };
-          added++; if (p.check || p.kind === 'unknown') check++;
-        }
-      });
+      woAdd(f.dataset.date, parsed);
       f.reset(); document.activeElement?.blur?.();
-      toast(`Добавлено: ${added}${check ? ` · проверить: ${check}` : ''}${dup ? ` · уже были: ${dup}` : ''}`);
-      render(); return;
+      return;
     }
     if (type === 'copy-items') {
       const lists = load(KEY.lists, {});
