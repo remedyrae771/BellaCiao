@@ -18,6 +18,7 @@
     checks: 'bc_checks_v1',
     acks: 'bc_acks_v1',
     session: 'bc_session_v1',
+    writeoffs: 'bc_writeoffs_v1', // списание по дням: { 'ГГГГ-ММ-ДД': { id: запись } }
   };
   // Во время отрисовки экран только читает данные — одно чтение на ключ за кадр
   let renderMemo = null;
@@ -267,7 +268,7 @@
 
   // Телефон мог выгрузить приложение из памяти (переключились на другое и вернулись).
   // Возвращаем на тот же экран и восстанавливаем путь «Назад»: главная → раздел → экран.
-  const RESTORABLE = ['home', 'checklists', 'ttk', 'ttk-view', 'ttk-storage', 'tips', 'tips-cat', 'safety', 'team', 'profile'];
+  const RESTORABLE = ['home', 'checklists', 'ttk', 'ttk-view', 'ttk-storage', 'tips', 'tips-cat', 'safety', 'team', 'profile', 'writeoff'];
   function restoreSession() {
     const s = load(KEY.session);
     if (!s || Date.now() - s.at > IDLE_MS) return;
@@ -292,6 +293,7 @@
     }
     if (view === 'ttk-edit') return p.id ? { view: 'ttk-view', params: { id: p.id } } : { view: 'ttk', params: {} };
     if (view === 'ttk-storage') return { view: 'ttk', params: {} };
+    if (view === 'writeoff') return { view: 'home', params: {} };
     if (view === 'tips-cat') return { view: 'tips', params: {} };
     if (view === 'member' || view === 'shift-edit') return { view: 'team', params: { tab: view === 'member' ? 'staff' : 'hours' } };
     if (view === 'ttk' && (p.cat || p.q)) return { view: 'ttk', params: {} };
@@ -788,6 +790,13 @@
         ${shiftCard()}
         ${can.manageTeam() && LOGIN_GROUPS.some((g) => load(KEY.codes, {})[g]?.isDefault)
           ? `<div class="alert" data-go="team" data-tab="codes">${ic('lock', 18)}<span>Стандартные коды входа ещё не сменены. <b>Смените их</b> в разделе «Команда → Коды».</span></div>` : ''}
+        ${(() => {
+          const n = Object.keys(load(KEY.writeoffs, {})[workDay()] || {}).length;
+          return `<div class="quick"><button class="card quick-card" data-go="writeoff">
+            <span class="q-ic tone-amber">${ic('clipboard', 22)}</span>
+            <span class="q-t"><b>Списание за смену</b><small>${n ? `${n} ${plural(n, ['запись', 'записи', 'записей'])} · бланк в Excel` : 'Вставить из WhatsApp и собрать бланк'}</small></span>
+            ${ic('chevR', 18)}</button></div>`;
+        })()}
         ${unread ? `<div class="quick"><button class="card quick-card" data-go="safety">
             <span class="q-ic tone-green">${ic('shield', 22)}</span>
             <span class="q-t"><b>Техника безопасности</b><small>Нужно прочитать и подтвердить</small></span>
@@ -1180,6 +1189,89 @@
       </main>${nav()}`;
   }
 
+  /* ---------- Списание: из WhatsApp в бланк ---------- */
+  const WO_KINDS = [...Writeoff.KINDS, { id: 'unknown', name: 'Не определено — выберите акт', short: '?' }];
+  const woItems = (date) => Object.entries(load(KEY.writeoffs, {})[date] || {}).map(([id, v]) => ({ id, ...v }))
+    .sort((a, b) => (a.at || a.made || 0) - (b.at || b.made || 0));
+  const fmtQ = (q) => (q === null || q === undefined || q === '' ? '' : String(Math.round(q * 1000) / 1000).replace('.', ','));
+  function viewWriteoff() {
+    const date = state.params.date || workDay();
+    const items = woItems(date);
+    const need = items.filter((i) => i.check || i.kind === 'unknown' || i.qty === null || i.qty === undefined).length;
+    const row = (it) => `
+      <li class="wo-row${it.check || it.kind === 'unknown' || it.qty == null ? ' need' : ''}">
+        <div class="wo-l1">
+          <input class="wo-name" value="${esc(it.name)}" data-wo="${it.id}" data-f="name" placeholder="${it.photo ? 'Что на фото? Продукт' : 'Продукт'}" list="wo-names" aria-label="Продукт"/>
+          <button class="icon-btn sm danger" data-wo-del="${it.id}" aria-label="Удалить">${ic('x', 16)}</button>
+        </div>
+        <div class="wo-l2">
+          <input class="wo-qty" value="${fmtQ(it.qty)}" data-wo="${it.id}" data-f="qty" inputmode="decimal" placeholder="Кол-во" aria-label="Количество"/>
+          <select data-wo="${it.id}" data-f="unit" aria-label="Единица">${Writeoff.UNITS.map((u) => `<option ${u === it.unit ? 'selected' : ''}>${u}</option>`).join('')}</select>
+          <select data-wo="${it.id}" data-f="kind" aria-label="Акт">${WO_KINDS.filter((k) => k.id !== 'unknown' || it.kind === 'unknown').map((k) => `<option value="${k.id}" ${k.id === it.kind ? 'selected' : ''}>${k.id === 'unknown' ? 'Акт?' : k.short}</option>`).join('')}</select>
+        </div>
+        ${it.by || it.src ? `<small class="wo-src">${it.photo ? '📷 ' : ''}${it.by ? esc(it.by) + (it.at ? ' · ' + fmtTime(it.at) : '') + ' · ' : ''}${it.photo ? 'фото с весами — посмотрите в группе и впишите продукт и вес' : `«${esc(it.src || '')}»`}</small>` : ''}
+      </li>`;
+    const names = [...new Set(load(KEY.ttk, []).flatMap((t) => [t.name, ...t.ingredients.map((i) => String(i[0]))]))].sort().slice(0, 1500);
+    return `${header('Списание', 'home')}
+      <main class="page">
+        <div class="date-row"><label>Смена <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label></div>
+        <form class="card wo-paste" data-form="wo-parse" data-date="${date}">
+          <b>Вставить из WhatsApp</b>
+          <p class="muted">В группе выделите сообщения за смену, нажмите «Скопировать» и вставьте сюда. Приложение само разложит их по актам. Фото с весами без текста станут пустыми строками — впишите продукт и вес.</p>
+          <textarea name="text" rows="5" placeholder="Завтрак&#10;Яйцо 20шт&#10;Перец болг 400г" aria-label="Сообщения из WhatsApp"></textarea>
+          <button class="btn wide">${ic('check', 18)} Разобрать</button>
+        </form>
+        ${need ? `<div class="alert">${ic('alert', 18)}<span>Проверьте <b>${need}</b> ${plural(need, ['строку', 'строки', 'строк'])}, подсвеченные жёлтым: фото без веса, не выбран акт или единица угадана (например, «3800» — это 3,8 кг).</span></div>` : ''}
+        ${items.length ? WO_KINDS.map((k) => {
+          const l = items.filter((i) => i.kind === k.id);
+          if (!l.length) return '';
+          if (k.id !== 'unknown') return `<h2 class="section-title">${esc(k.name)} · ${l.length}</h2><ul class="wo-list">${l.map(row).join('')}</ul>`;
+          // сообщение без пометки: акт выбирается одним нажатием для всех его строк
+          const groups = [...new Map(l.map((i) => [i.msg || i.id, []])).keys()].map((key) => l.filter((i) => (i.msg || i.id) === key));
+          return `<h2 class="section-title">Выберите акт · ${l.length}</h2>${groups.map((g) => `
+            <div class="card wo-pick">
+              <div class="wo-pick-h"><b>${esc(g[0].by || 'Без автора')}${g[0].at ? ' · ' + fmtTime(g[0].at) : ''}</b><small>${g.length} ${plural(g.length, ['строка', 'строки', 'строк'])}: ${esc(g.slice(0, 3).map((i) => i.name).join(', '))}${g.length > 3 ? '…' : ''}</small></div>
+              <div class="wo-pick-b">${Writeoff.KINDS.map((x) => `<button class="chip" data-wo-bulk="${x.id}" data-msg="${esc(g[0].msg || g[0].id)}" data-date="${date}">${x.short}</button>`).join('')}</div>
+            </div>
+            <ul class="wo-list">${g.map(row).join('')}</ul>`).join('')}`;
+        }).join('') : '<p class="empty">За эту смену записей нет</p>'}
+        <button class="btn btn-ghost wide" data-wo-add data-date="${date}">${ic('plus', 18)} Добавить вручную</button>
+        ${items.length ? `<button class="btn btn-big wide wo-xlsx" data-wo-xlsx data-date="${date}">${ic('download', 20)} Бланк списания в Excel</button>` : ''}
+        <datalist id="wo-names">${names.map((n) => `<option value="${esc(n.replace(/^ПФ\s+/i, 'Пф '))}">`).join('')}</datalist>
+      </main>${nav()}`;
+  }
+  function woSave(date, fn) {
+    const all = load(KEY.writeoffs, {});
+    const day = { ...(all[date] || {}) };
+    fn(day);
+    all[date] = day;
+    // храним 90 дней
+    const cutoff = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
+    for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
+    save(KEY.writeoffs, all);
+  }
+  async function woExport(date) {
+    const items = woItems(date);
+    const skip = items.filter((i) => i.kind === 'unknown' || i.qty == null || !String(i.name || '').trim());
+    if (skip.length && !(await ask(`${skip.length} ${plural(skip.length, ['строка', 'строки', 'строк'])} без акта, количества или названия не попадут в бланк. Скачать без них?`, 'Скачать'))) return;
+    const ok = items.filter((i) => !skip.includes(i));
+    toast('Готовим бланк…');
+    try {
+      const blob = await Writeoff.buildXlsx(date, ok);
+      const [y, m, d] = date.split('-');
+      const name = `spisanie_${d}.${m}.${y}.xlsx`; // латиницей: русские имена файлов теряются в части браузеров
+      const file = typeof File !== 'undefined' ? new File([blob], name, { type: blob.type }) : null;
+      // На телефоне — «Поделиться»: можно сразу отправить в WhatsApp, почту или сохранить в Файлы
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast('Бланк скачан');
+    } catch (e) { toast(e && e.message ? e.message : 'Не удалось собрать бланк'); }
+  }
+
   /* ---------- Советы для профессиональной кухни ---------- */
   // Порядок разделов: от продукта и техники к организации кухни
   const TIP_ORDER = ['meat', 'fish', 'heat', 'pasta', 'pizza', 'sauce', 'stock', 'cold', 'veg', 'pastry', 'taste', 'prep', 'safety', 'lead', 'cost'];
@@ -1505,7 +1597,7 @@
   /* ---------------- Рендер ---------------- */
   const VIEWS = {
     home: viewHome, checklists: viewChecklists, ttk: viewTtk, 'ttk-view': viewTtkDetail,
-    'ttk-edit': viewTtkEdit, safety: viewSafety, tips: viewTips, 'tips-cat': viewTipsCat, team: viewTeam, member: viewMember, profile: viewProfile,
+    'ttk-edit': viewTtkEdit, writeoff: viewWriteoff, safety: viewSafety, tips: viewTips, 'tips-cat': viewTipsCat, team: viewTeam, member: viewMember, profile: viewProfile,
     'shift-edit': viewShiftEdit, 'ttk-storage': viewTtkStorage,
   };
 
@@ -1665,6 +1757,24 @@
       if (card?.animate && !reduceMotion.matches) card.animate([{ opacity: 0.4, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)' });
       return;
     }
+    if (el.hasAttribute('data-wo-del')) {
+      const id = d.woDel, date = state.params.date || workDay();
+      woSave(date, (day) => { delete day[id]; }); render(); return;
+    }
+    if (el.hasAttribute('data-wo-add')) {
+      const id = uid();
+      woSave(d.date, (day) => { day[id] = { kind: 'staff', name: '', qty: null, unit: 'кг', note: '', made: Date.now(), addedBy: state.user.name }; });
+      render();
+      setTimeout(() => document.querySelector(`[data-wo="${id}"][data-f="name"]`)?.focus(), 60);
+      return;
+    }
+    if (el.hasAttribute('data-wo-xlsx')) { woExport(d.date); return; }
+    if (d.woBulk) {
+      woSave(d.date, (day) => {
+        for (const [id, it] of Object.entries(day)) if (it.kind === 'unknown' && (it.msg || id) === d.msg) day[id] = { ...it, kind: d.woBulk, check: it.qty == null || !!it.photo || !!it.guess };
+      });
+      toast('Акт выбран'); render(); return;
+    }
     if (d.pick) { pickUser(d.pick); return; }
     if (el.hasAttribute('data-cancel-pick')) { state.group = null; render(); return; }
     if (d.clock) {
@@ -1762,6 +1872,19 @@
       if (it) { it.text = t.value.trim() || it.text; save(KEY.lists, lists); toast('Сохранено'); }
     }
     if (t.id === 'report-date') go('team', { tab: 'report', date: t.value });
+    if (t.id === 'wo-date' && t.value) go('writeoff', { date: t.value });
+    if (t.dataset.wo && t.dataset.f) {
+      const date = state.params.date || workDay(), f = t.dataset.f;
+      woSave(date, (day) => {
+        const it = day[t.dataset.wo]; if (!it) return;
+        const next = { ...it };
+        if (f === 'qty') { const v = parseFloat(t.value.replace(',', '.')); next.qty = Number.isFinite(v) ? v : null; }
+        else next[f] = t.value.trim();
+        next.check = false; // строку проверили руками
+        day[t.dataset.wo] = next;
+      });
+      render();
+    }
     if (t.id === 'ts-from' || t.id === 'ts-to') {
       let from = $('#ts-from').value, to = $('#ts-to').value;
       if (from && to) { if (from > to) [from, to] = [to, from]; go('team', { tab: 'hours', from, to }); }
@@ -1834,6 +1957,23 @@
     const fd = Object.fromEntries(new FormData(f));
     const type = f.dataset.form;
 
+    if (type === 'wo-parse') {
+      const date = f.dataset.date;
+      const parsed = Writeoff.parse(fd.text || '');
+      if (!parsed.length) { toast('Не нашли списаний в тексте'); return; }
+      const have = new Set(woItems(date).map((i) => [i.by, i.at, i.src].join('|')));
+      let added = 0, dup = 0, check = 0;
+      woSave(date, (day) => {
+        for (const p of parsed) {
+          if (p.at && have.has([p.by, p.at, p.src].join('|'))) { dup++; continue; }
+          day[uid()] = { ...p, made: Date.now(), addedBy: state.user.name };
+          added++; if (p.check || p.kind === 'unknown') check++;
+        }
+      });
+      f.reset(); document.activeElement?.blur?.();
+      toast(`Добавлено: ${added}${check ? ` · проверить: ${check}` : ''}${dup ? ` · уже были: ${dup}` : ''}`);
+      render(); return;
+    }
     if (type === 'copy-items') {
       const lists = load(KEY.lists, {});
       const target = lists[f.dataset.station][f.dataset.type];
