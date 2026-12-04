@@ -1214,7 +1214,7 @@
     const names = [...new Set(load(KEY.ttk, []).flatMap((t) => [t.name, ...t.ingredients.map((i) => String(i[0]))]))].sort().slice(0, 1500);
     return `${header('Списание', 'home')}
       <main class="page">
-        <div class="date-row"><label>Смена <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label></div>
+        <div class="date-row"><label>Смена (за какой день списание) <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label></div>
         <form class="card wo-paste" data-form="wo-parse" data-date="${date}">
           <b>Списание из WhatsApp</b>
           <p class="muted">Сделайте скриншоты группы за смену и выберите их — приложение прочитает сообщения и разложит по актам. Повторы на соседних снимках не задвоятся. Фото с весами станут пустыми строками — впишите продукт и вес.</p>
@@ -1241,7 +1241,10 @@
             <ul class="wo-list">${g.map(row).join('')}</ul>`).join('')}`;
         }).join('') : '<p class="empty">За эту смену записей нет</p>'}
         <button class="btn btn-ghost wide" data-wo-add data-date="${date}">${ic('plus', 18)} Добавить вручную</button>
-        ${items.length ? `<button class="btn btn-big wide wo-xlsx" data-wo-xlsx data-date="${date}">${ic('download', 20)} Бланк списания в Excel</button>` : ''}
+        ${items.length ? `<div class="card wo-export">
+          <label class="wo-bdate">Дата в бланке <input type="date" id="wo-blank-date" value="${esc(state.woBlankDate && state.woBlankDate.day === date ? state.woBlankDate.value : date)}"/></label>
+          <button class="btn btn-big wide wo-xlsx" data-wo-xlsx data-date="${date}">${ic('download', 20)} Бланк списания в Excel</button>
+        </div>` : ''}
         <datalist id="wo-names">${names.map((n) => `<option value="${esc(n.replace(/^ПФ\s+/i, 'Пф '))}">`).join('')}</datalist>
       </main>${nav()}`;
   }
@@ -1302,8 +1305,10 @@
     const ok = items.filter((i) => !skip.includes(i));
     toast('Готовим бланк…');
     try {
-      const blob = await Writeoff.buildXlsx(date, ok);
-      const [y, m, d] = date.split('-');
+      // дата в бланке — выбранная над кнопкой (по умолчанию дата смены)
+      const bd = document.getElementById('wo-blank-date')?.value || date;
+      const blob = await Writeoff.buildXlsx(bd, ok);
+      const [y, m, d] = bd.split('-');
       const name = `spisanie_${d}.${m}.${y}.xlsx`; // латиницей: русские имена файлов теряются в части браузеров
       const file = typeof File !== 'undefined' ? new File([blob], name, { type: blob.type }) : null;
       // На телефоне — «Поделиться»: можно сразу отправить в WhatsApp, почту или сохранить в Файлы
@@ -1918,6 +1923,7 @@
     }
     if (t.id === 'report-date') go('team', { tab: 'report', date: t.value });
     if (t.id === 'wo-date' && t.value) go('writeoff', { date: t.value });
+    if (t.id === 'wo-blank-date' && t.value) state.woBlankDate = { day: state.params.date || workDay(), value: t.value };
     if (t.hasAttribute && t.hasAttribute('data-wo-shots')) { woShots(t); return; }
     if (t.dataset.wo && t.dataset.f) {
       const date = state.params.date || workDay(), f = t.dataset.f;
