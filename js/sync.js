@@ -15,6 +15,9 @@
      shifts/<uid>_<ГГГГ-ММ>  {uid, month, items: {id: смена | null}}
      checks/<дата>_<станция>_<тип>  {date, station, type, items: {пункт: отметка | null}}
      acks/<uid>     {items: {раздел ТБ: время}}
+     checks/wo_<ГГГГ-ММ-ДД>  {kind: 'writeoff', day, items: {id: запись списания | null}}
+       (списание лежит в той же коллекции, что и отметки: правила базы менять не нужно;
+        поля date у него нет, поэтому в выборку отметок чек-листов оно не попадает)
    Смены и отметки пишутся слиянием по одной записи, поэтому
    одновременные действия разных поваров не затирают друг друга.
    ============================================================ */
@@ -24,6 +27,7 @@ const Sync = (() => {
   const SHARED = {
     bc_staff_v2: 'staff', bc_codes_v1: 'codes', bc_checklists_v2: 'lists', bc_ttk_v1: 'ttk',
     bc_safety_v1: 'safety', bc_shifts_v1: 'shifts', bc_checks_v1: 'checks', bc_acks_v1: 'acks',
+    bc_writeoffs_v1: 'writeoffs',
   };
   const CONFIG = { staff: 'items', codes: 'codes', lists: 'lists', ttk: 'items', safety: 'items' };
   const CHECK_DAYS = 60;
@@ -60,7 +64,7 @@ const Sync = (() => {
       const s = JSON.parse(localStorage.getItem(SNAP_KEY) || 'null');
       if (!s || !s.data || !Object.keys(CONFIG).every((k) => s.data[k] !== undefined)) return false;
       Object.assign(cache, s.data);
-      cache.shifts = cache.shifts || []; cache.checks = cache.checks || {}; cache.acks = cache.acks || {};
+      cache.shifts = cache.shifts || []; cache.checks = cache.checks || {}; cache.acks = cache.acks || {}; cache.writeoffs = cache.writeoffs || {};
       primed = true;
       return true;
     } catch { return false; }
@@ -126,6 +130,17 @@ const Sync = (() => {
       }
       return;
     }
+    if (name === 'writeoffs') {
+      const o = oldV || {}, n = newV || {};
+      for (const day of new Set([...Object.keys(o), ...Object.keys(n)])) {
+        const items = {};
+        for (const id of new Set([...Object.keys(o[day] || {}), ...Object.keys(n[day] || {})])) {
+          if (!same((o[day] || {})[id], (n[day] || {})[id])) items[id] = (n[day] || {})[id] || null;
+        }
+        if (Object.keys(items).length) merge('checks/wo_' + day, { kind: 'writeoff', day, items });
+      }
+      return;
+    }
     if (name === 'acks') {
       const o = oldV || {}, n = newV || {};
       for (const uid of Object.keys(n)) {
@@ -172,6 +187,12 @@ const Sync = (() => {
       onChange('checks');
     }, fail);
 
+    db.collection('checks').where('kind', '==', 'writeoff').onSnapshot((qs) => {
+      cache.writeoffs = Object.fromEntries(qs.docs.map((d) => [d.data().day, live(d.data().items)]));
+      saveSnap();
+      onChange('writeoffs');
+    }, fail);
+
     db.collection('acks').onSnapshot((qs) => {
       cache.acks = Object.fromEntries(qs.docs.map((d) => [d.id, live(d.data().items)]));
       saveSnap();
@@ -203,7 +224,7 @@ const Sync = (() => {
       defaults = opts.defaults || {};
       onChange = opts.onChange || onChange;
       onError = opts.onError || onError;
-      if (!primed) { cache.shifts = []; cache.checks = {}; cache.acks = {}; }
+      if (!primed) { cache.shifts = []; cache.checks = {}; cache.acks = {}; cache.writeoffs = {}; }
       status = 'loading';
       for (const [name, old, v] of pending) write(name, old, v);
       pending = [];
