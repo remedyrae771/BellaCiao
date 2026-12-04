@@ -251,6 +251,143 @@ const Writeoff = (() => {
     return texts;
   }
 
+  /* ---------- ИИ-распознавание фото и скриншотов (Claude, Anthropic API) ----------
+     Читает вес на табло весов, понимает, что лежит на весах, и разбирает скриншоты чата
+     (текст сообщений и фото с весами внутри них). Ключ API хранится только на этом телефоне
+     (localStorage), в код сайта и в общую базу не попадает. Запрос идёт прямо с телефона в api.anthropic.com. */
+  const AI_SDK = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.11.0/+esm';
+  const AI_MODEL = 'claude-opus-5-5';
+  const AI_KEY = 'bc_ai_key_v1';
+  const aiKey = () => { try { return localStorage.getItem(AI_KEY) || ''; } catch { return ''; } };
+  const setAiKey = (k) => { try { if (k) localStorage.setItem(AI_KEY, k.trim()); else localStorage.removeItem(AI_KEY); } catch { /* приватный режим */ } };
+  let sdkP = null;
+  const loadSdk = () => sdkP || (sdkP = import(AI_SDK).then((m) => m.default || m.Anthropic).catch((e) => { sdkP = null; throw new Error('Нет связи: не загрузился модуль ИИ'); }));
+
+  // Фото уменьшаем до 1568 px по длинной стороне (больше ИИ всё равно не использует) — дешевле и быстрее
+  async function imageToBase64(file, maxSide = 1568) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('Не удалось открыть фото')); i.src = url; });
+      const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.88).split(',')[1];
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  const AI_SYSTEM = `Ты помогаешь су-шефу ресторана заполнять бланк списания продуктов с кухни.
+На вход приходит одно изображение: либо скриншот WhatsApp-группы, куда повара пишут списание, либо фото продукта на кухонных весах.
+
+Что вернуть: список строк списания. Для каждой строки:
+- act — акт бланка:
+  staff — питание персонала (пометки «стафф», «завтрак», «обед», «ужин», «персонал»);
+  spoil — порча товаров и полуфабрикатов (испорченные продукты; фото продукта на весах без другой пометки — это порча);
+  transfer — перемещение на бар («на бар», «перемещение»);
+  topping — топинги для зала с кухни («топинг», «для зала», например хлеб на топинг);
+  study — проработка; marketing — маркетинг, фотосъёмка;
+  unknown — если по изображению акт определить нельзя.
+  Пометка над списком в сообщении относится ко всем строкам этого сообщения.
+- name — продукт по-русски, коротко и как на кухне: «Банан», «Брокколи Пф», «Окорочка». Если продукт написан в сообщении — возьми как написано, исправив только явные опечатки. Если только фото — назови, что видно на весах.
+- qty и unit — количество в единицах бланка: unit одно из «кг», «шт», «л», «порц». Граммы переводи в кг (400г → 0.4 кг, «Фокачи 3800» без единицы — это граммы, 3.8 кг), мл — в л.
+  Вес с табло весов читай точно, цифра в цифру, вместе с точкой (табло 0.452 kg → 0.452 кг). Учитывай тару только если на табло явно нетто.
+- author и time — имя автора и время сообщения, как на скриншоте (пустая строка, если не видно).
+- from_photo — true, если вес взят с фото весов.
+- sure — false, если что-то прочитано неуверенно (размыто, обрезано, единица угадана).
+
+Чего не делать: не включай служебные элементы WhatsApp (шапку, время в статус-строке, поле ввода, «Вы», упоминания @), не придумывай строки, которых нет. Фото, обрезанное краем скриншота так, что табло не видно, пропусти. Одно сообщение с двумя фото весов — две строки. Если списаний на изображении нет, верни пустой список.`;
+
+  const AI_SCHEMA = {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            act: { type: 'string', enum: ['staff', 'spoil', 'transfer', 'topping', 'study', 'marketing', 'unknown'] },
+            name: { type: 'string' },
+            qty: { type: 'number' },
+            unit: { type: 'string', enum: ['кг', 'шт', 'л', 'порц'] },
+            author: { type: 'string' },
+            time: { type: 'string' },
+            from_photo: { type: 'boolean' },
+            sure: { type: 'boolean' },
+          },
+          required: ['act', 'name', 'qty', 'unit', 'author', 'time', 'from_photo', 'sure'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['items'],
+    additionalProperties: false,
+  };
+
+  // Понятное сообщение об ошибке API
+  function aiError(Anthropic, e) {
+    if (Anthropic && e instanceof Anthropic.AuthenticationError) return 'ИИ: ключ не подошёл. Проверьте ключ в настройках ИИ';
+    if (Anthropic && e instanceof Anthropic.PermissionDeniedError) return 'ИИ: у ключа нет доступа к модели';
+    if (Anthropic && e instanceof Anthropic.RateLimitError) return 'ИИ: слишком много запросов, попробуйте через минуту';
+    if (Anthropic && e instanceof Anthropic.BadRequestError && /credit|balance|billing/i.test(e.message || '')) return 'ИИ: на счёте Anthropic закончились деньги';
+    if (Anthropic && e instanceof Anthropic.APIConnectionError) return 'ИИ: нет связи с сервером';
+    if (Anthropic && e instanceof Anthropic.APIError) return `ИИ: ошибка ${e.status || ''}. Попробуйте ещё раз`;
+    return e && e.message ? e.message : 'ИИ: не удалось распознать';
+  }
+
+  // files → записи списания (тот же формат, что у разбора текста)
+  async function aiRecognize(files, baseDate, onProgress = () => {}) {
+    const key = aiKey();
+    if (!key) throw new Error('ИИ не подключён');
+    onProgress(0, 'Подключаем ИИ…');
+    const Anthropic = await loadSdk();
+    const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 2 });
+    const base = new Date((baseDate || new Date().toISOString().slice(0, 10)) + 'T00:00:00').getTime();
+    const out = [];
+    let done = 0;
+    const one = async (file, idx) => {
+      const data = await imageToBase64(file);
+      let res;
+      try {
+        res = await client.beta.messages.create({
+          model: AI_MODEL,
+          max_tokens: 16000,
+          betas: ['server-side-fallback-2026-07-01'],
+          fallbacks: 'default', // если модель откажется, запрос повторит запасная модель
+          output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
+          system: AI_SYSTEM,
+          messages: [{ role: 'user', content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+            { type: 'text', text: 'Распознай списание на этом изображении.' },
+          ] }],
+        });
+      } catch (e) { throw new Error(aiError(Anthropic, e)); }
+      if (res.stop_reason === 'refusal') throw new Error('ИИ отказался обрабатывать это изображение');
+      const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { throw new Error('ИИ вернул непонятный ответ, попробуйте ещё раз'); }
+      for (const it of parsed.items || []) {
+        const m = String(it.time || '').match(/(\d{1,2}):(\d{2})/);
+        const at = m ? base + (+m[1] * 60 + +m[2]) * 60000 : 0;
+        const name = cap(String(it.name || '').trim());
+        out.push({
+          kind: KINDS.some((k) => k.id === it.act) ? it.act : 'unknown',
+          name, qty: Number.isFinite(it.qty) && it.qty > 0 ? Math.round(it.qty * 1000) / 1000 : null,
+          unit: UNITS.includes(it.unit) ? it.unit : 'кг',
+          by: String(it.author || '').replace(/^[~\s]+/, '').trim(), at, msg: `ai|${idx}|${it.author}|${it.time}`,
+          src: it.from_photo ? 'фото с весами (ИИ)' : 'скриншот (ИИ)',
+          ai: true, photo: !!it.from_photo, guess: !it.sure,
+          check: !it.sure || it.act === 'unknown' || !name,
+        });
+      }
+      done++;
+      onProgress(done / files.length, files.length > 1 ? `ИИ читает: ${done} из ${files.length}…` : 'ИИ читает…');
+    };
+    onProgress(0.02, files.length > 1 ? `ИИ читает: 0 из ${files.length}…` : 'ИИ читает…');
+    // по 3 изображения одновременно
+    for (let i = 0; i < files.length; i += 3) await Promise.all(files.slice(i, i + 3).map((f, j) => one(f, i + j)));
+    return out;
+  }
+
   /* ---------- Бланк Excel: заполняем шаблон кухни ---------- */
   const EXCELJS = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
   const TEMPLATE = 'templates/spisanie.xlsx';
@@ -327,6 +464,6 @@ const Writeoff = (() => {
     return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   }
 
-  return { KINDS, UNITS, parse, parseOcr, fixOcr, ocrImages, splitMessages, qtyOf, detect, merge, buildXlsx, loadLib, LAYOUT };
+  return { KINDS, UNITS, parse, parseOcr, fixOcr, ocrImages, aiRecognize, aiKey, setAiKey, AI_SYSTEM, AI_SCHEMA, splitMessages, qtyOf, detect, merge, buildXlsx, loadLib, LAYOUT };
 })();
 if (typeof module !== 'undefined') module.exports = Writeoff;
