@@ -1197,37 +1197,58 @@
   function viewWriteoff() {
     const date = state.params.date || workDay();
     const items = woItems(date);
-    const need = items.filter((i) => i.check || i.kind === 'unknown' || i.qty === null || i.qty === undefined).length;
+    const isNeed = (i) => i.check || i.kind === 'unknown' || i.qty === null || i.qty === undefined || !String(i.name || '').trim();
+    const need = items.filter(isNeed).length;
     const row = (it) => `
-      <li class="wo-row${it.check || it.kind === 'unknown' || it.qty == null ? ' need' : ''}">
+      <li class="wo-row${isNeed(it) ? ' need' : ''}">
         <div class="wo-l1">
-          <input class="wo-name" value="${esc(it.name)}" data-wo="${it.id}" data-f="name" placeholder="${it.photo ? 'Что на фото? Продукт' : 'Продукт'}" list="wo-names" aria-label="Продукт"/>
-          <button class="icon-btn sm danger" data-wo-del="${it.id}" aria-label="Удалить">${ic('x', 16)}</button>
+          <input class="wo-name" value="${esc(it.name)}" data-wo="${it.id}" data-f="name" placeholder="${it.photo ? 'Что на фото?' : 'Продукт'}" list="wo-names" aria-label="Продукт"/>
+          <button class="wo-del" data-wo-del="${it.id}" aria-label="Удалить строку">${ic('x', 18)}</button>
         </div>
         <div class="wo-l2">
-          <input class="wo-qty" value="${fmtQ(it.qty)}" data-wo="${it.id}" data-f="qty" inputmode="decimal" placeholder="Кол-во" aria-label="Количество"/>
-          <select data-wo="${it.id}" data-f="unit" aria-label="Единица">${Writeoff.UNITS.map((u) => `<option ${u === it.unit ? 'selected' : ''}>${u}</option>`).join('')}</select>
-          <select data-wo="${it.id}" data-f="kind" aria-label="Акт">${WO_KINDS.filter((k) => k.id !== 'unknown' || it.kind === 'unknown').map((k) => `<option value="${k.id}" ${k.id === it.kind ? 'selected' : ''}>${k.id === 'unknown' ? 'Акт?' : k.short}</option>`).join('')}</select>
+          <input class="wo-qty" value="${fmtQ(it.qty)}" data-wo="${it.id}" data-f="qty" inputmode="decimal" placeholder="0" aria-label="Количество"/>
+          <div class="wo-units" role="group" aria-label="Единица">${Writeoff.UNITS.map((u) => `<button class="${u === it.unit ? 'on' : ''}" data-wo-unit="${u}" data-id="${it.id}">${u}</button>`).join('')}</div>
         </div>
-        ${it.by || it.src ? `<small class="wo-src">${it.photo ? '📷 ' : ''}${it.by ? esc(it.by) + (it.at ? ' · ' + fmtTime(it.at) : '') + ' · ' : ''}${it.photo ? 'фото с весами — посмотрите в группе и впишите продукт и вес' : `«${esc(it.src || '')}»`}</small>` : ''}
+        <div class="wo-l3">
+          <select class="wo-kind" data-wo="${it.id}" data-f="kind" aria-label="Акт">${WO_KINDS.filter((k) => k.id !== 'unknown' || it.kind === 'unknown').map((k) => `<option value="${k.id}" ${k.id === it.kind ? 'selected' : ''}>${k.id === 'unknown' ? 'Выберите акт' : k.short}</option>`).join('')}</select>
+          ${isNeed(it) && String(it.name || '').trim() && it.qty != null && it.kind !== 'unknown' ? `<button class="wo-ok" data-wo-ok="${it.id}">${ic('check', 16)} Верно</button>` : ''}
+        </div>
+        ${it.by || it.src ? `<small class="wo-src">${it.photo ? '📷 ' : ''}${it.by ? esc(it.by) + (it.at ? ' · ' + fmtTime(it.at) : '') + ' · ' : ''}${it.photo ? 'фото с весами — посмотрите вес в группе' : `«${esc(it.src || '')}»`}</small>` : ''}
       </li>`;
     const names = [...new Set(load(KEY.ttk, []).flatMap((t) => [t.name, ...t.ingredients.map((i) => String(i[0]))]))].sort().slice(0, 1500);
+    const counts = Writeoff.KINDS.map((k) => [k, items.filter((i) => i.kind === k.id).length]).filter(([, n]) => n);
+    const blankDate = state.woBlankDate && state.woBlankDate.day === date ? state.woBlankDate.value : date;
+    const shotsBtn = (big) => `<label class="btn ${big ? 'wide' : ''} wo-shots">${ic('download', 18)} ${big ? 'Выбрать скриншоты' : 'Скриншоты'}
+      <input type="file" accept="image/*" multiple data-wo-shots data-date="${date}" hidden/></label>`;
     return `${header('Списание', 'home')}
-      <main class="page">
-        <div class="date-row"><label>Смена (за какой день списание) <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label></div>
-        <form class="card wo-paste" data-form="wo-parse" data-date="${date}">
-          <b>Списание из WhatsApp</b>
-          <p class="muted">Сделайте скриншоты группы за смену и выберите их — приложение прочитает сообщения и разложит по актам. Повторы на соседних снимках не задвоятся. Фото с весами станут пустыми строками — впишите продукт и вес.</p>
-          <label class="btn wide wo-shots">${ic('download', 18)} Выбрать скриншоты
-            <input type="file" accept="image/*" multiple data-wo-shots data-date="${date}" hidden/></label>
+      <main class="page wo-page${items.length ? ' has-bar' : ''}">
+        <div class="wo-top">
+          <label class="wo-day">Смена <input type="date" id="wo-date" value="${date}" max="${workDay()}"/></label>
+          ${items.length ? `<span class="wo-total">${items.length} ${plural(items.length, ['строка', 'строки', 'строк'])}</span>` : ''}
+        </div>
+        <form class="card wo-paste${items.length ? ' compact' : ''}" data-form="wo-parse" data-date="${date}">
+          ${items.length ? `
+            <div class="wo-actions">
+              ${shotsBtn(false)}
+              <button type="button" class="btn btn-ghost" data-wo-text>${ic('edit', 16)} Текст</button>
+              <button type="button" class="btn btn-ghost" data-wo-add data-date="${date}">${ic('plus', 18)} Строка</button>
+            </div>` : `
+            <b>Списание из WhatsApp</b>
+            <p class="muted">Сделайте скриншоты группы за смену и выберите их — приложение прочитает сообщения и разложит по актам. Повторы на соседних снимках не задвоятся.</p>
+            ${shotsBtn(true)}
+            <div class="wo-actions two">
+              <button type="button" class="btn btn-ghost" data-wo-text>${ic('edit', 16)} Вставить текст</button>
+              <button type="button" class="btn btn-ghost" data-wo-add data-date="${date}">${ic('plus', 18)} Вручную</button>
+            </div>`}
           <div class="wo-progress" hidden><span></span><small></small></div>
-          <details class="wo-text"><summary>Или вставить скопированный текст</summary>
-            <textarea name="text" rows="5" placeholder="Завтрак&#10;Яйцо 20шт&#10;Перец болг 400г" aria-label="Сообщения из WhatsApp"></textarea>
-            <button class="btn btn-ghost wide">${ic('check', 18)} Разобрать текст</button>
-          </details>
+          <div class="wo-text"${state.woText ? '' : ' hidden'}>
+            <textarea name="text" rows="5" placeholder="Вставьте скопированные сообщения:&#10;Завтрак&#10;Яйцо 20шт" aria-label="Сообщения из WhatsApp"></textarea>
+            <button class="btn wide">${ic('check', 18)} Разобрать текст</button>
+          </div>
         </form>
-        ${need ? `<div class="alert">${ic('alert', 18)}<span>Проверьте <b>${need}</b> ${plural(need, ['строку', 'строки', 'строк'])}, подсвеченные жёлтым: фото без веса, не выбран акт или единица угадана (например, «3800» — это 3,8 кг).</span></div>` : ''}
-        ${items.length ? WO_KINDS.map((k) => {
+        ${counts.length ? `<div class="wo-counts">${counts.map(([k, n]) => `<span>${k.short} <b>${n}</b></span>`).join('')}</div>` : ''}
+        ${need ? `<div class="alert">${ic('alert', 18)}<span>Проверьте <b>${need}</b> ${plural(need, ['строку', 'строки', 'строк'])} жёлтым: впишите вес с фото, выберите акт или подтвердите кнопкой «Верно».</span></div>` : ''}
+        ${items.length ? [...WO_KINDS].sort((a, b) => (a.id === 'unknown' ? -1 : b.id === 'unknown' ? 1 : 0)).map((k) => {
           const l = items.filter((i) => i.kind === k.id);
           if (!l.length) return '';
           if (k.id !== 'unknown') return `<h2 class="section-title">${esc(k.name)} · ${l.length}</h2><ul class="wo-list">${l.map(row).join('')}</ul>`;
@@ -1239,14 +1260,13 @@
               <div class="wo-pick-b">${Writeoff.KINDS.map((x) => `<button class="chip" data-wo-bulk="${x.id}" data-msg="${esc(g[0].msg || g[0].id)}" data-date="${date}">${x.short}</button>`).join('')}</div>
             </div>
             <ul class="wo-list">${g.map(row).join('')}</ul>`).join('')}`;
-        }).join('') : '<p class="empty">За эту смену записей нет</p>'}
-        <button class="btn btn-ghost wide" data-wo-add data-date="${date}">${ic('plus', 18)} Добавить вручную</button>
-        ${items.length ? `<div class="card wo-export">
-          <label class="wo-bdate">Дата в бланке <input type="date" id="wo-blank-date" value="${esc(state.woBlankDate && state.woBlankDate.day === date ? state.woBlankDate.value : date)}"/></label>
-          <button class="btn btn-big wide wo-xlsx" data-wo-xlsx data-date="${date}">${ic('download', 20)} Бланк списания в Excel</button>
-        </div>` : ''}
+        }).join('') : ''}
         <datalist id="wo-names">${names.map((n) => `<option value="${esc(n.replace(/^ПФ\s+/i, 'Пф '))}">`).join('')}</datalist>
-      </main>${nav()}`;
+      </main>
+      ${items.length ? `<div class="wo-bar">
+        <label class="wo-bdate"><small>Дата в бланке</small><input type="date" id="wo-blank-date" value="${esc(blankDate)}"/></label>
+        <button class="btn wo-xlsx" data-wo-xlsx data-date="${date}">${ic('download', 18)} Excel</button>
+      </div>` : ''}${nav()}`;
   }
   function woSave(date, fn) {
     const all = load(KEY.writeoffs, {});
@@ -1819,6 +1839,20 @@
       return;
     }
     if (el.hasAttribute('data-wo-xlsx')) { woExport(d.date); return; }
+    if (d.woUnit) {
+      woSave(state.params.date || workDay(), (day) => { if (day[d.id]) day[d.id] = { ...day[d.id], unit: d.woUnit, guess: false }; });
+      render(); return;
+    }
+    if (d.woOk) {
+      woSave(state.params.date || workDay(), (day) => { if (day[d.woOk]) day[d.woOk] = { ...day[d.woOk], check: false, guess: false }; });
+      if (navigator.vibrate) navigator.vibrate(8);
+      render(); return;
+    }
+    if (el.hasAttribute('data-wo-text')) {
+      state.woText = !state.woText; render();
+      if (state.woText) setTimeout(() => document.querySelector('.wo-text textarea')?.focus(), 60);
+      return;
+    }
     if (d.woBulk) {
       woSave(d.date, (day) => {
         for (const [id, it] of Object.entries(day)) if (it.kind === 'unknown' && (it.msg || id) === d.msg) day[id] = { ...it, kind: d.woBulk, check: it.qty == null || !!it.photo || !!it.guess };
@@ -2012,6 +2046,7 @@
     if (type === 'wo-parse') {
       const parsed = Writeoff.parse(fd.text || '');
       if (!parsed.length) { toast('Не нашли списаний в тексте'); return; }
+      state.woText = false;
       woAdd(f.dataset.date, parsed);
       f.reset(); document.activeElement?.blur?.();
       return;
